@@ -5,64 +5,49 @@ from abc import ABC, abstractmethod
 
 
 class Cp(ABC):
+    """Abstract base class for heat capacity models.
+
+    Defines the interface that all heat capacity implementations must provide.
+    """
+
     @abstractmethod
     def cp(self, T: np.number[Any]) -> np.number[Any]:
-        """
-        Calculates the heat capacity of a material at temperature T. 
+        """Compute heat capacity at constant pressure.
 
-        Parameters
-        ----------
-        T: np.number[Any]
-            Temperature
-
-        Returns
-        -------
-        Cp: np.number[Any]
-            (Intensive) heat capacity at constant pressure
-
-        Raises
-        ------
-        No exceptions
+        :param T: Temperature in K.
+        :type T: np.number[Any]
+        :return: Intensive heat capacity at constant pressure in J/(mol·K).
+        :rtype: np.number[Any]
         """
         ...
 
     @abstractmethod
     def cp_int(self, T0: np.number[Any], Tf: np.number[Any]) -> np.number[Any]:
-        """
-        Calculates the integral of Cp(T) from T0 to Tf
-        Parameters
-        ----------
-        T0: np.number[Any]
-            Initial temperature
-        Tf: np.number[Any]
-            Final temperature
-        Returns
-        -------
-        ∆H: np.number[Any]
-            The (intensive) enthalpy change at constant pressure
-        Raises
-        ------
-        No exceptions
+        """Compute integral of Cp(T) from T0 to Tf.
+
+        Returns the enthalpy change at constant pressure.
+
+        :param T0: Initial temperature in K.
+        :type T0: np.number[Any]
+        :param Tf: Final temperature in K.
+        :type Tf: np.number[Any]
+        :return: Intensive enthalpy change at constant pressure in J/mol.
+        :rtype: np.number[Any]
         """
         ...
 
     @abstractmethod
     def ent_int(self, T0: np.number[Any], Tf: np.number[Any]) -> np.number[Any]:
-        """
-        Calculates the integral of Cp(T)/T from T0 to Tf
-        Parameters
-        ----------
-        T0: np.number[Any]
-            Initial temperature
-        Tf: np.number[Any]
-            Final temperature
-        Returns
-        -------
-        ∆S: np.number[Any]
-            The (intensive) entropy change at constant pressure
-        Raises
-        ------
-        No exceptions
+        """Compute integral of Cp(T)/T from T0 to Tf.
+
+        Returns the entropy change at constant pressure.
+
+        :param T0: Initial temperature in K.
+        :type T0: np.number[Any]
+        :param Tf: Final temperature in K.
+        :type Tf: np.number[Any]
+        :return: Intensive entropy change at constant pressure in J/(mol·K).
+        :rtype: np.number[Any]
         """
         ...
 

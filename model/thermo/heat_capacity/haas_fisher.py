@@ -11,20 +11,19 @@ type num = np.number[Any]
 
 
 class HaasFisher(Cp):
-    """
-    Haas & Fisher (1976) heat-capacity power series, as adopted by Berman & Brown
-    (1985) for mineral thermodynamic databases:
+    """Haas & Fischer (1976) heat-capacity power series.
 
-        Cp(T) = k0 + k1*T^-0.5 + k2*T^-2 + k3*T^-3
+    Implements: Cp(T) = k₀ + k₁·T⁻⁰·⁵ + k₂·T⁻² + k₃·T⁻³
+    As adopted by Berman & Brown (1985) for mineral thermodynamic databases.
 
-    Parameters
-    ----------
-    k0, k1, k2, k3: num
-        Power-series coefficients in SI units with T in K.
-
-    Raises
-    ------
-    No exceptions
+    :param k0: Constant term coefficient in J/(mol·K).
+    :type k0: num
+    :param k1: T⁻⁰·⁵ term coefficient in J·K⁰·⁵/mol.
+    :type k1: num
+    :param k2: T⁻² term coefficient in J·K/(mol).
+    :type k2: num
+    :param k3: T⁻³ term coefficient in J·K²/mol.
+    :type k3: num
     """
 
     k0: num
@@ -33,35 +32,48 @@ class HaasFisher(Cp):
     k3: num
 
     def __init__(self, k0: num, k1: num, k2: num, k3: num):
+        """Initialize Haas-Fischer heat capacity model with coefficients.
+
+        :param k0: Constant term coefficient in J/(mol·K).
+        :type k0: num
+        :param k1: T⁻⁰·⁵ term coefficient in J·K⁰·⁵/mol.
+        :type k1: num
+        :param k2: T⁻² term coefficient in J·K/mol.
+        :type k2: num
+        :param k3: T⁻³ term coefficient in J·K²/mol.
+        :type k3: num
+        """
         self.k0 = k0
         self.k1 = k1
         self.k2 = k2
         self.k3 = k3
 
     def cp(self, T: num) -> num:
-        """
-        Calculates the heat capacity at temperature T from the power series.
+        """Compute heat capacity at constant pressure at temperature T.
 
-        Raises
-        ------
-        ValueError
-            If T <= 0.
+        :param T: Temperature in K.
+        :type T: num
+        :return: Heat capacity in J/(mol·K).
+        :rtype: num
+        :raises ValueError: If T ≤ 0.
         """
         if np.any(T <= 0):
             raise ValueError(f"Temperature must be positive; got T={T}")
         return self.k0 + self.k1 * T**-0.5 + self.k2 * T**-2 + self.k3 * T**-3
 
     def cp_int(self, T0: num, Tf: num) -> num:
-        """
-        Calculates the integral of Cp(T) from T0 to Tf using the analytical
-        antiderivative:
+        """Compute integral of Cp(T) from T0 to Tf.
 
-            integral(Cp dT) = k0*T + 2*k1*sqrt(T) - k2/T - k3/(2*T^2)
+        Uses analytical antiderivative:
+        k₀·T + 2·k₁·√T - k₂/T - k₃/(2·T²)
 
-        Raises
-        ------
-        ValueError
-            If T0 <= 0 or Tf <= 0.
+        :param T0: Initial temperature in K.
+        :type T0: num
+        :param Tf: Final temperature in K.
+        :type Tf: num
+        :return: Enthalpy change in J/mol.
+        :rtype: num
+        :raises ValueError: If T0 ≤ 0 or Tf ≤ 0.
         """
         if np.any(T0 <= 0) or np.any(Tf <= 0):
             raise ValueError(
@@ -73,16 +85,18 @@ class HaasFisher(Cp):
         return antideriv(Tf) - antideriv(T0)
 
     def ent_int(self, T0: num, Tf: num) -> num:
-        """
-        Calculates the integral of Cp(T)/T from T0 to Tf using the analytical
-        antiderivative:
+        """Compute integral of Cp(T)/T from T0 to Tf.
 
-            integral(Cp/T dT) = k0*ln(T) - 2*k1/sqrt(T) - k2/(2*T^2) - k3/(3*T^3)
+        Uses analytical antiderivative:
+        k₀·ln(T) - 2·k₁/√T - k₂/(2·T²) - k₃/(3·T³)
 
-        Raises
-        ------
-        ValueError
-            If T0 <= 0 or Tf <= 0.
+        :param T0: Initial temperature in K.
+        :type T0: num
+        :param Tf: Final temperature in K.
+        :type Tf: num
+        :return: Entropy change in J/(mol·K).
+        :rtype: num
+        :raises ValueError: If T0 ≤ 0 or Tf ≤ 0.
         """
         if np.any(T0 <= 0) or np.any(Tf <= 0):
             raise ValueError(

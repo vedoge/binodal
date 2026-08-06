@@ -15,28 +15,29 @@ type num = np.number[Any]
 
 
 class VanDerWaals(eos):
-    """
-    Van der Waals equation of state:
+    """Van der Waals equation of state.
 
-        (P + a/V^2)(V - b) = RT
+    Implements the equation: (P + a/V²)(V - b) = RT
 
-    Parameters
-    ----------
-    a: num
-        Attraction parameter, in Pa*m^6/mol^2.
-    b: num
-        Excluded molar volume, in m^3/mol.
-
-    Raises
-    ------
-    ValueError
-        If a < 0 or b <= 0.
+    :param a: Attraction parameter in Pa·m⁶/mol².
+    :type a: num
+    :param b: Excluded molar volume in m³/mol.
+    :type b: num
+    :raises ValueError: If a < 0 or b ≤ 0.
     """
 
     a: num
     b: num
 
     def __init__(self, a: num, b: num):
+        """Initialize Van der Waals EOS with parameters a and b.
+
+        :param a: Attraction parameter in Pa·m⁶/mol².
+        :type a: num
+        :param b: Excluded molar volume in m³/mol.
+        :type b: num
+        :raises ValueError: If a < 0 or b ≤ 0.
+        """
         if a < 0 or b <= 0:
             raise ValueError(
                 f"Invalid van der Waals parameters: a={a}, b={b}")
@@ -44,13 +45,15 @@ class VanDerWaals(eos):
         self.b = b
 
     def P(self, T: num, V: num) -> ArrayLike:
-        """
-        Returns the pressure at the given temperature and molar volume.
+        """Compute pressure from temperature and molar volume.
 
-        Raises
-        ------
-        ValueError
-            If V <= b, which is physically inaccessible (excluded volume).
+        :param T: Temperature in K.
+        :type T: num
+        :param V: Molar volume in m³/mol.
+        :type V: num
+        :return: Pressure in Pa.
+        :rtype: ArrayLike
+        :raises ValueError: If V ≤ b (physically inaccessible excluded volume).
         """
         V = np.asarray(V, dtype=float)
         if np.any(V <= self.b):
@@ -59,20 +62,20 @@ class VanDerWaals(eos):
         return R * T / (V - self.b) - self.a / V**2
 
     def V(self, P: num, T: num) -> ArrayLike:
-        """
-        Returns the molar volume at the given pressure and temperature by solving
-        the cubic form of the van der Waals equation:
+        """Compute molar volume from pressure and temperature.
 
-            V^3 - (b + RT/P) V^2 + (a/P) V - ab/P = 0
+        Solves the cubic form of the van der Waals equation. Below the critical
+        temperature this cubic has up to three real roots (liquid, unstable, and
+        vapor branches). Returns the largest real root greater than b
+        (vapor/supercritical branch).
 
-        Below the critical temperature this cubic can have up to three real roots
-        (liquid, unstable, and vapor branches). This implementation always returns
-        the largest real root greater than b, i.e. the vapor/supercritical branch.
-
-        Raises
-        ------
-        ValueError
-            If P <= 0, or if no physically valid (real, > b) root exists.
+        :param P: Pressure in Pa.
+        :type P: num
+        :param T: Temperature in K.
+        :type T: num
+        :return: Molar volume in m³/mol.
+        :rtype: ArrayLike
+        :raises ValueError: If P ≤ 0 or if no physically valid root exists.
         """
         if P <= 0:
             raise ValueError(f"Pressure must be positive; got P={P}")
@@ -86,20 +89,33 @@ class VanDerWaals(eos):
         return np.max(valid)
 
     def Z(self, T: num, V: num) -> ArrayLike:
-        """Returns the compressibility factor Z = PV/(RT) at the given (T, V)."""
+        """Compute compressibility factor Z = PV/(RT).
+
+        :param T: Temperature in K.
+        :type T: num
+        :param V: Molar volume in m³/mol.
+        :type V: num
+        :return: Compressibility factor (dimensionless).
+        :rtype: ArrayLike
+        """
         P = self.P(T, V)
         return P * V / (R * T)
 
     def PdVint(self, T: num, V0: num, Vf: num) -> num:
-        """
-        Returns the analytical integral of P dV from V0 to Vf at constant T:
+        """Compute integral ∫P dV from V0 to Vf at constant temperature.
 
-            integral(P dV) = RT * ln((Vf - b)/(V0 - b)) + a*(1/Vf - 1/V0)
+        Returns the analytical result:
+        RT·ln((Vf - b)/(V0 - b)) + a·(1/Vf - 1/V0)
 
-        Raises
-        ------
-        ValueError
-            If V0 <= b or Vf <= b.
+        :param T: Temperature in K.
+        :type T: num
+        :param V0: Initial molar volume in m³/mol.
+        :type V0: num
+        :param Vf: Final molar volume in m³/mol.
+        :type Vf: num
+        :return: Integral value in J/mol.
+        :rtype: num
+        :raises ValueError: If V0 ≤ b or Vf ≤ b.
         """
         if V0 <= self.b or Vf <= self.b:
             raise ValueError(
@@ -107,12 +123,19 @@ class VanDerWaals(eos):
         return R * T * np.log((Vf - self.b) / (V0 - self.b)) + self.a * (1.0 / Vf - 1.0 / V0)
 
     def VdPint(self, T: num, P0: num, Pf: num) -> num:
-        """
-        Returns the integral of V dP from P0 to Pf at constant T, obtained via
-        integration by parts against PdVint so this stays thermodynamically
-        consistent with it rather than duplicating the identity independently:
+        """Compute integral ∫V dP from P0 to Pf at constant temperature.
 
-            integral(V dP) = [P V] from P0 to Pf - integral(P dV) from V0 to Vf
+        Uses integration by parts to maintain thermodynamic consistency with
+        PdVint: ∫V dP = [PV]_P0^Pf - ∫P dV.
+
+        :param T: Temperature in K.
+        :type T: num
+        :param P0: Initial pressure in Pa.
+        :type P0: num
+        :param Pf: Final pressure in Pa.
+        :type Pf: num
+        :return: Integral value in J/mol.
+        :rtype: num
         """
         V0 = self.V(P0, T)
         Vf = self.V(Pf, T)
