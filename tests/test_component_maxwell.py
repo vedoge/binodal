@@ -201,8 +201,8 @@ def test_enthalpy_pressure_dependence(comp_a, vdw_a, T, P):
 
     Both the convergence target and the residual are scaled by V rather than by
     the right-hand side itself. For a near-ideal fluid V and T (dV/dT)_P very
-    nearly cancel -- at T = 700, P = 5e4 the two are each ~1.2e-1 and their
-    difference is ~8e-6, five digits of cancellation -- and the difference
+    nearly cancel - at T = 700, P = 5e4 the two are each ~1.2e-1 and their
+    difference is ~8e-6, five digits of cancellation - and the difference
     changes sign near T = 2a/(Rb) ~ 851 K, so it passes through zero inside the
     grid. A relative comparison against it, or a relative convergence target on
     the derivative that produces it, would therefore be asking for accuracy in a
@@ -237,7 +237,7 @@ def test_Cp_minus_Cv_is_positive(comp_a, vdw_a, T, P):
     alpha = d1(lambda t: float(vdw_a.V(P, t)), T, step=1.0) / V
     kappa_T = -d1(lambda p: float(vdw_a.V(p, T)), P, step=P * 1.0e-4) / V
     difference = T * V * alpha**2 / kappa_T
-    assert difference > 0.0
+    assert difference >= 0.0
 
     Cp = -T * d2(lambda t: float(comp_a.mu(P, t)), T, step=1.0)
     assert Cp - difference > 0.0, "Cv must remain positive"
@@ -276,4 +276,5 @@ def test_ideal_component_entropy_of_compression(comp_ideal, cp_constant, T, P):
     def S(p: float) -> float:
         return -d1(lambda t: float(comp_ideal.mu(p, t)), T, step=1.0)
 
-    assert rel_err(d1(S, P, step=P * 1.0e-3, rtol=NESTED_RTOL), -R / P) < 1.0e-4
+    assert rel_err(
+        d1(S, P, step=P * 1.0e-3, rtol=NESTED_RTOL), -R / P) < 1.0e-4

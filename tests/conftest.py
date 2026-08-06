@@ -26,7 +26,10 @@ from scipy.constants import R
 from scipy.differentiate import derivative
 
 from model.thermo.component import endmember
+from model.thermo.eos.birch_murnaghan import BirchMurnaghan3rd
+from model.thermo.eos.redlich_kwong import RedlichKwong
 from model.thermo.eos.van_der_waals import VanDerWaals
+from model.thermo.eos.virial import Virial
 from model.thermo.heat_capacity.haas_fisher import HaasFisher
 from model.thermo.phase import binary_phase
 
@@ -210,6 +213,63 @@ def vdw_a() -> VanDerWaals:
 def vdw_b() -> VanDerWaals:
     """Van der Waals EOS with literature CH4 parameters (Tc ~ 190 K)."""
     return VanDerWaals(0.2303, 4.31e-5)
+
+
+@pytest.fixture
+def bm3_a() -> BirchMurnaghan3rd:
+    """Third-order Birch-Murnaghan EOS with periclase (MgO)-like parameters."""
+    return BirchMurnaghan3rd(1.124e-5, 160.0e9, 4.2)
+
+
+@pytest.fixture
+def bm3_b() -> BirchMurnaghan3rd:
+    """A second, distinct Birch-Murnaghan EOS so two solids are not degenerate."""
+    return BirchMurnaghan3rd(2.5e-5, 100.0e9, 5.0)
+
+
+@pytest.fixture
+def rk_a() -> RedlichKwong:
+    """Redlich-Kwong EOS with literature N2 parameters (Tc ~ 126.2 K, Pc ~ 3.39 MPa)."""
+    return RedlichKwong(1.559670507313325, 2.6817129263741517e-05)
+
+
+@pytest.fixture
+def rk_b() -> RedlichKwong:
+    """Redlich-Kwong EOS with literature CH4 parameters (Tc ~ 190.6 K, Pc ~ 4.60 MPa)."""
+    return RedlichKwong(3.222059677202934, 2.984816888255075e-05)
+
+
+@pytest.fixture
+def rk_ideal() -> RedlichKwong:
+    """
+    Redlich-Kwong EOS with a = 0 and a very small b: the near-ideal limit.
+
+    ``b`` cannot be zero because the constructor rejects it; see the identical
+    reasoning in :func:`vdw_ideal`.
+    """
+    return RedlichKwong(0.0, 1.0e-15)
+
+
+@pytest.fixture
+def virial_a() -> Virial:
+    """
+    Virial EOS truncated at the third coefficient, with B and C of the order
+    of magnitude reported for N2 near room temperature (B ~ -5 cm^3/mol,
+    C ~ 1000 cm^6/mol^2).
+    """
+    return Virial(-5.0e-6, 1.0e-9)
+
+
+@pytest.fixture
+def virial_b() -> Virial:
+    """A second, distinct virial EOS so two gases are not degenerate."""
+    return Virial(-8.0e-6, 1.5e-9)
+
+
+@pytest.fixture
+def virial_ideal() -> Virial:
+    """Virial EOS with B = C = 0: the ideal-gas limit, PV = RT exactly."""
+    return Virial(0.0, 0.0)
 
 
 @pytest.fixture

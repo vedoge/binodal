@@ -410,8 +410,8 @@ def test_critical_temperature_of_the_miscibility_gap(phase_regular):
     assert phase_regular.inflection_point_1(P, Tc) == pytest.approx(0.5, abs=1.0e-9)
     assert phase_regular.inflection_point_2(P, Tc) == pytest.approx(0.5, abs=1.0e-9)
     assert phase_regular.inflection_point_1(P, Tc * 1.001) is None
-    assert phase_regular.is_one_canyon(0.5, P, Tc * 0.999)
-    assert not phase_regular.is_one_canyon(0.5, P, Tc * 1.001)
+    assert phase_regular.is_one_canyon(P, Tc * 0.999)
+    assert not phase_regular.is_one_canyon(P, Tc * 1.001)
 
 
 @pytest.mark.parametrize("X", X_GRID)
