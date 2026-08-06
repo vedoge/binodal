@@ -8,3 +8,18 @@ dependencies = [
     "numpy>=2.5.0",
     "scipy>=1.18.0",
 ]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+]
+
+[tool.pytest.ini_options]
+# The project is laid out as a flat package tree rooted at the repository, so
+# the root has to be importable for `model` and `tests` to resolve.
+pythonpath = ["."]
+testpaths = ["tests"]
+filterwarnings = [
+    # Invalid logarithms and 0 * inf must surface as failures, not warnings.
+    "error::RuntimeWarning",
+]
