@@ -59,6 +59,33 @@ class tangent_list(UserList):
             return tangent_list(result)
         return result
 
+    @overload
+    def __iadd__(self, tangent: common_tangent) -> tangent_list: ...
+
+    @overload
+    def __iadd__(self, list_of_tangents: tangent_list) -> tangent_list: ...
+
+    def __iadd__(self, tangents: Union[common_tangent, tangent_list]) -> tangent_list:
+        """Append tangent(s) in-place using += operator.
+
+        Supports appending a single common_tangent or extending with another
+        tangent_list.
+
+        :param tangents: Tangent or tangent_list to append.
+        :type tangents: common_tangent or tangent_list
+        :return: Modified tangent_list (self).
+        :rtype: tangent_list
+        :raises TypeError: If tangents is not a common_tangent or tangent_list.
+        """
+        if isinstance(tangents, common_tangent):
+            self.append(tangents)
+        elif isinstance(tangents, tangent_list):
+            self.data.extend(tangents)
+        else:
+            raise TypeError(
+                f"Incompatible type received: expected common_tangent or tangent_list but received {type(tangents)}\nObject __repr__:\n{repr(tangents)}")
+        return self
+
     def __setitem__(self, index: int, tangent: common_tangent) -> None:
         """Set tangent at index in list.
 
