@@ -338,8 +338,16 @@ class CurveTracer:
 _COORD_TOL = 1.0e-12
 """Tolerance for exact coordinate comparisons (accounting for floating-point error)."""
 
-_PENALTY = 1.0e300
-"""Large penalty value returned by objective function for non-finite error values."""
+_PENALTY = 1.0e30
+"""Penalty value returned by the objective function for non-finite error values.
+
+Large enough that a penalised point never wins a minimisation against a real
+one, but small enough to survive Brent's parabolic step: that step forms
+products of coordinate differences with function differences, and coordinates
+here are pressures of order 1e9 Pa. A penalty near the top of the double range
+overflows those products as soon as one sample is penalised and another is not,
+which is the common case at the edge of a region where the error is undefined.
+"""
 
 
 def _close(x: float, existing: list[float], span: num) -> bool:
