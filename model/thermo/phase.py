@@ -269,7 +269,12 @@ class binary_phase:
     def is_one_canyon(self, P: num, T: num) -> bool:
         """Check if phase has single (unmixed) Gibbs energy minimum.
 
-        Returns True if W_mix > 2RT (no miscibility gap).
+        Returns True if W_mix <= 2RT (no miscibility gap). The critical point
+        W_mix = 2RT counts as one canyon: the two minima have merged at X = 0.5,
+        so there is a single (inflectional) minimum there and no tie line to draw.
+        This is the complement of the condition under which
+        ``inflection_point_1``/``inflection_point_2`` return spinodal
+        compositions, up to that shared boundary.
 
         :param P: Pressure in Pa (unused).
         :type P: num
@@ -278,12 +283,32 @@ class binary_phase:
         :return: True if single canyon exists.
         :rtype: bool
         """
-        return self.mixing_parameter > 2*R*T
+        return self.mixing_parameter <= 2*R*T
 
     def intersection_with(self, ph: binary_phase, P: num, T: num) -> Optional[np.ndarray[num]]:
         """Find compositions where Gibbs energies of two phases are equal.
 
         Solves for intersections of G curves in composition space at fixed (P, T).
+        The ideal entropy of mixing is identical in both phases and cancels, so
+        the difference is the quadratic
+
+        .. math::
+            \\Delta G(X) = X A + (1 - X) B + \\Delta W \\, X (1 - X)
+
+        with A the component-1 chemical potential difference, B the component-2
+        difference and ΔW the difference of interaction parameters. Expanding in
+        powers of X gives the coefficients used below.
+
+        X is the mole fraction of *component 1* here, so that G(0) is the
+        component-2 potential. The Java reference counts the other component, and
+        its coefficients are the image of these under X -> 1 - X; the two are not
+        interchangeable, and using them unaltered mirrors every crossing about
+        X = 0.5.
+
+        Degenerate cases fall out of the polynomial: with equal interaction
+        parameters the quadratic term vanishes and a single root is returned, and
+        two identical phases give the zero polynomial and hence no isolated
+        intersections.
 
         :param ph: Second phase to intersect with.
         :type ph: binary_phase
@@ -296,15 +321,15 @@ class binary_phase:
         """
         if ph is None:
             return None
-        g02 = self.component2.mu(P, T)
-        g01 = self.component1.mu(P, T)
-        g12 = ph.component2.mu(P, T)
-        g11 = ph.component1.mu(P, T)
-        a = ph.mixing_parameter - self.mixing_parameter
-        b = (self.mixing_parameter - ph.mixing_parameter) + \
-            (g02 - g12) - (g01 - g11)
-        c = g01 - g11
-        roots = np.polynomial.Polynomial([c, b, a]).roots()
+        A = self.component1.mu(P, T) - ph.component1.mu(P, T)
+        B = self.component2.mu(P, T) - ph.component2.mu(P, T)
+        dW = self.mixing_parameter - ph.mixing_parameter
+        roots = np.polynomial.Polynomial([B, A - B + dW, -dW]).roots()
+        # The imaginary part is screened against TOLERANCE rather than the much
+        # tighter _IMAG_TOL so that a pair of curves on the verge of tangency
+        # still reports its incipient crossing. Those near-tangent roots are the
+        # only seeds the tangent solver has close to a critical point, and
+        # dropping them makes the tangent set collapse there.
         physical = ((np.abs(roots.imag) < TOLERANCE)
                     & (roots.real >= 0.0) & (roots.real <= 1.0))
         return np.real(roots[physical]).astype(float)
