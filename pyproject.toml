@@ -12,6 +12,7 @@ dependencies = [
 [dependency-groups]
 dev = [
     "pytest>=9.1.1",
+    "pytest-cov>=7.0.0",
 ]
 
 [tool.pytest.ini_options]
@@ -22,4 +23,20 @@ testpaths = ["tests"]
 filterwarnings = [
     # Invalid logarithms and 0 * inf must surface as failures, not warnings.
     "error::RuntimeWarning",
+]
+
+[tool.coverage.run]
+source = ["model"]
+branch = true
+
+[tool.coverage.report]
+omit = [
+    # The curve tracer has no test seam yet: it drives a stateful walk across
+    # (P, T) space. Remove this entry once it becomes testable.
+    "model/curves/curve_tracer.py",
+]
+exclude_also = [
+    # Guard clauses that refuse to run a library module as a script. They exist
+    # to produce a message, are unreachable under import, and carry no logic.
+    "if __name__ == .__main__.:",
 ]
