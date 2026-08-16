@@ -27,6 +27,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 from scipy.constants import R
+from scipy.optimize import brentq
 
 from config import TOLERANCE
 from model.thermo.component import endmember
@@ -159,6 +160,37 @@ def test_canyon_minima_raise_above_the_critical_temperature(phase_regular):
         phase_regular.min_2(P_TEST, T_above)
 
 
+@pytest.mark.parametrize("T", T_BELOW_TC + (
+    W_REGULAR / (2.0 * R) * 1.001, W_REGULAR / (2.0 * R) * 1.5, 2000.0))
+def test_one_canyon_is_the_absence_of_a_gap(phase_symmetric, T):
+    """
+    ``is_one_canyon`` and the spinodal accessors must answer the same question.
+
+    They are two readings of the same condition -- W against 2RT -- and every
+    consumer pairs them: ``solver._self_tangent`` asks ``is_one_canyon`` to decide
+    whether to look for the tie line that ``inflection_point_1``/``_2`` bracket.
+    A predicate that disagreed with them would suppress the self-tangent of
+    exactly the phases that have one, so the agreement is asserted on both sides
+    of the critical temperature rather than assumed from the arithmetic.
+    """
+    one_canyon = phase_symmetric.is_one_canyon(P_TEST, T)
+    has_spinodal = phase_symmetric.inflection_point_1(P_TEST, T) is not None
+    assert one_canyon != has_spinodal
+
+
+def test_the_critical_point_counts_as_one_canyon(phase_symmetric):
+    """
+    At W = 2RT the two minima have merged at X = 0.5. The spinodal accessors
+    still return that merged point, so this is the one temperature where the
+    predicate and the accessors are not complements: there is a composition to
+    report but no gap to span, and ``is_one_canyon`` must say one canyon.
+    """
+    Tc = W_REGULAR / (2.0 * R)
+    assert phase_symmetric.inflection_point_1(P_TEST, Tc) == pytest.approx(0.5)
+    assert phase_symmetric.inflection_point_2(P_TEST, Tc) == pytest.approx(0.5)
+    assert phase_symmetric.is_one_canyon(P_TEST, Tc)
+
+
 # ---------------------------------------------------------------------------
 # Crossings of two Gibbs energy curves
 # ---------------------------------------------------------------------------
@@ -233,6 +265,40 @@ def test_crossings_are_real_compositions(near_tangent_pair):
     for x in crossings:
         assert 0.0 <= x <= 1.0
         assert np.isrealobj(ph1.G(x, P_TEST, T))
+
+
+def test_crossings_are_found_when_the_two_endmembers_move_differently(comp_a, comp_b):
+    """
+    The crossing polynomial must be built in this module's composition
+    convention, where X counts component 1 and G(0) is the component-2 potential.
+
+    Every other crossing fixture here raises both endmembers of the second phase
+    by the same dH, which leaves the polynomial symmetric under X -> 1 - X. Such
+    a case cannot distinguish the correct coefficients from their mirror image,
+    so it would pass just as happily with the crossings reflected about X = 0.5.
+    Moving the two endmembers by different amounts breaks that symmetry, and the
+    reported crossings are checked against a brute-force sign scan of G1 - G2.
+    """
+    T = 400.0
+    ph1 = binary_phase(comp_a, comp_b, _W_UPPER)
+    ph2 = binary_phase(_shifted(comp_a, 3000.0),
+                       _shifted(comp_b, -4000.0), _W_LOWER)
+
+    def dG_curves(X: float) -> float:
+        return float(ph1.G(X, P_TEST, T)) - float(ph2.G(X, P_TEST, T))
+
+    X_scan = np.linspace(1.0e-9, 1.0 - 1.0e-9, 4001)
+    values = np.array([dG_curves(X) for X in X_scan])
+    brackets = np.flatnonzero(np.diff(np.sign(values)))
+    expected = sorted(brentq(dG_curves, X_scan[i], X_scan[i + 1])
+                      for i in brackets)
+    assert expected, "fixture must produce at least one interior crossing"
+    assert not np.allclose(expected, [1.0 - x for x in reversed(expected)]), (
+        "fixture is still symmetric about X = 0.5 and cannot detect a mirrored "
+        "crossing polynomial")
+
+    found = sorted(float(x) for x in ph1.intersection_with(ph2, P_TEST, T))
+    assert found == pytest.approx(expected, abs=1.0e-9)
 
 
 def test_crossings_of_identical_curves_are_the_endpoints(comp_a, comp_b):

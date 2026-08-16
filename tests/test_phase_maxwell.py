@@ -410,8 +410,28 @@ def test_critical_temperature_of_the_miscibility_gap(phase_regular):
     assert phase_regular.inflection_point_1(P, Tc) == pytest.approx(0.5, abs=1.0e-9)
     assert phase_regular.inflection_point_2(P, Tc) == pytest.approx(0.5, abs=1.0e-9)
     assert phase_regular.inflection_point_1(P, Tc * 1.001) is None
-    assert phase_regular.is_one_canyon(P, Tc * 0.999)
-    assert not phase_regular.is_one_canyon(P, Tc * 1.001)
+    assert not phase_regular.is_one_canyon(P, Tc * 0.999)
+    assert phase_regular.is_one_canyon(P, Tc * 1.001)
+
+
+def test_the_canyon_count_agrees_with_the_spinodals(phase_regular):
+    """
+    ``is_one_canyon`` and the spinodal accessors answer the same question.
+
+    Wherever there is a single canyon there is no unstable interval and no
+    spinodal to report, and wherever there are two both spinodals resolve. The
+    two used to disagree in every regime, which is what made
+    ``solver._self_tangent`` skip exactly the phases it was written to handle.
+
+    Checked either side of Tc rather than at it: at T = Tc the two spinodals
+    coincide at X = 0.5, which is a single degenerate minimum, and
+    ``is_one_canyon`` reports one canyon there while the spinodals still resolve.
+    """
+    P = 1.0e5
+    Tc = W_REGULAR / (2.0 * R)
+    for T in (0.5 * Tc, 0.9 * Tc, 1.1 * Tc, 2.0 * Tc):
+        has_gap = phase_regular.inflection_point_1(P, T) is not None
+        assert phase_regular.is_one_canyon(P, T) is not has_gap
 
 
 @pytest.mark.parametrize("X", X_GRID)

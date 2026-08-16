@@ -33,7 +33,7 @@ def self_tangent(phase_symmetric):
     x2 = phase_symmetric.min_2(P_TEST, T_TEST)
     tangent = common_tangent(phase_symmetric, phase_symmetric,
                              x1, x2, 0.5, P_TEST, T_TEST)
-    assert tangent.stable, "fixture must produce a valid common tangent"
+    assert tangent.valid, "fixture must produce a valid common tangent"
     return tangent
 
 

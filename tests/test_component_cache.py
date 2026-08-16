@@ -200,3 +200,68 @@ def test_zero_dimensional_arrays_are_cacheable(counted):
     assert model.calls == 1
     comp.mu(np.array(1.0e6), np.array(800.0))
     assert model.calls == 1
+
+
+class array_capable_eos:
+    """
+    A stand-in EOS whose ``VdPint`` accepts array arguments.
+
+    Every EOS in the project today rejects arrays inside ``V`` (see the section
+    header above), so this stub is the only way to reach the code path where a
+    genuinely array-valued call runs to completion. It implements the one method
+    ``mu`` needs and returns a term linear in P, which is enough to tell an
+    elementwise result from a collapsed scalar one.
+    """
+
+    def V(self, P, T):
+        return np.asarray(P) * 0.0 + 1.0e-5
+
+    def P(self, T, V):
+        return np.asarray(V) * 0.0
+
+    def Z(self, T, V):
+        return np.asarray(V) * 0.0 + 1.0
+
+    def PdVint(self, T, V0, Vf):
+        return np.asarray(Vf) - np.asarray(V0)
+
+    def VdPint(self, T, P0_, Pf):
+        return 1.0e-5 * (np.asarray(Pf) - np.asarray(P0_))
+
+
+def test_an_array_call_is_computed_elementwise_and_not_cached(cp_a):
+    """
+    Given an EOS that accepts arrays, an array call returns one value per input
+    and stores nothing.
+
+    The cache holds a single (P, T, mu) triple, which cannot represent a vector
+    of states; storing the first element -- or the whole array -- would make the
+    next scalar lookup return the wrong number or raise on an ambiguous
+    comparison. The guard is a dimensionality check, so it is written to keep
+    working if an array-capable EOS is ever added, and this pins that.
+    """
+    comp = endmember(array_capable_eos(), cp_a,
+                     np.array([P0, T0, -1.0e5, 200.0]))
+
+    pressures = np.array([1.0e6, 2.0e6, 3.0e6])
+    result = np.asarray(comp.mu(pressures, 800.0))
+
+    assert result.shape == pressures.shape
+    assert comp._mu_cache is None, "an array call must not populate the cache"
+
+
+def test_an_array_call_leaves_an_existing_cache_entry_untouched(cp_a):
+    """
+    A subsequent scalar lookup still returns the value stored before the array
+    call, and still agrees elementwise with what the array call reported.
+    """
+    comp = endmember(array_capable_eos(), cp_a,
+                     np.array([P0, T0, -1.0e5, 200.0]))
+
+    scalar = float(comp.mu(2.0e6, 800.0))
+    assert comp._mu_cache is not None
+
+    array_result = np.asarray(comp.mu(np.array([1.0e6, 2.0e6]), 800.0))
+
+    assert float(comp.mu(2.0e6, 800.0)) == scalar
+    assert float(array_result[1]) == pytest.approx(scalar, rel=1.0e-12)
