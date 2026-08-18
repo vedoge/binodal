@@ -8,7 +8,7 @@ import numpy as np
 
 from model.curves.curve_tracer import CurveTracer
 from model.curves.track import Track
-from model.thermo import binary_phase, binary_system
+from model.thermo import phase, binary_system
 
 from .common_tangent import common_tangent
 from .solver import _pairwise_tangents, _self_tangent
@@ -56,17 +56,17 @@ class univariant:
     :ivar phases: The three phases whose coincidence is being measured.
     """
 
-    phases: tuple[binary_phase, binary_phase, binary_phase]
+    phases: tuple[phase, phase, phase]
 
-    def __init__(self, ph1: binary_phase, ph2: binary_phase, ph3: binary_phase):
+    def __init__(self, ph1: phase, ph2: phase, ph3: phase):
         """Initialize the coincidence field for a phase triple.
 
         :param ph1: First phase.
-        :type ph1: binary_phase
+        :type ph1: phase
         :param ph2: Second phase (may repeat ph1 or ph3).
-        :type ph2: binary_phase
+        :type ph2: phase
         :param ph3: Third phase.
-        :type ph3: binary_phase
+        :type ph3: phase
         """
         self.phases = (ph1, ph2, ph3)
 
@@ -116,14 +116,14 @@ class univariant:
         """
         return self.error(P, T)
 
-    def _distinct_pairs(self) -> list[tuple[binary_phase, binary_phase]]:
+    def _distinct_pairs(self) -> list[tuple[phase, phase]]:
         """List the distinct unordered phase pairs drawn from the triple.
 
         :return: One entry per distinct pair; three when all phases differ, two
                  when one phase is repeated.
-        :rtype: list[tuple[binary_phase, binary_phase]]
+        :rtype: list[tuple[phase, phase]]
         """
-        pairs: list[tuple[binary_phase, binary_phase]] = []
+        pairs: list[tuple[phase, phase]] = []
         for i, j in ((0, 1), (0, 2), (1, 2)):
             ph_a, ph_b = self.phases[i], self.phases[j]
             if any((ph_a == p and ph_b == q) or (ph_a == q and ph_b == p)
@@ -141,7 +141,7 @@ class univariant:
         return f"univariant(phases={self.phases})"
 
 
-def _admissible_tangents(ph1: binary_phase, ph2: binary_phase,
+def _admissible_tangents(ph1: phase, ph2: phase,
                          P: num, T: num) -> tangent_list:
     """Collect the admissible common tangents connecting two phases.
 
@@ -165,9 +165,9 @@ def _admissible_tangents(ph1: binary_phase, ph2: binary_phase,
     to rank them, and deciding global stability is its job, not this filter's.
 
     :param ph1: First phase.
-    :type ph1: binary_phase
+    :type ph1: phase
     :param ph2: Second phase, or the same phase for a self-tangent.
-    :type ph2: binary_phase
+    :type ph2: phase
     :param P: Pressure in Pa.
     :type P: num
     :param T: Temperature in K.
@@ -224,15 +224,15 @@ def _is_valid_tangent(tangent: common_tangent) -> bool:
     # Each phase is tested against the *other* foot, which is the one that has
     # to have reached across its gap.
     sides = ((tangent.ph1, tangent.x2, +1.0), (tangent.ph2, tangent.x1, -1.0))
-    for phase, X_far, direction in sides:
-        if phase.is_one_canyon(P, T):
+    for ph, X_far, direction in sides:
+        if ph.is_one_canyon(P, T):
             continue
-        X_spinodal_1 = phase.inflection_point_1(P, T)
-        X_spinodal_2 = phase.inflection_point_2(P, T)
+        X_spinodal_1 = ph.inflection_point_1(P, T)
+        X_spinodal_2 = ph.inflection_point_2(P, T)
         if not (X_spinodal_1 < X_far < X_spinodal_2):
             continue
         # G(1) - G(0) for this phase: the chord joining its two endmembers.
-        chord = phase.component1.mu(P, T) - phase.component2.mu(P, T)
+        chord = ph.component1.mu(P, T) - ph.component2.mu(P, T)
         if direction * (slope - chord) > 0.0:
             return False
     return True
@@ -324,14 +324,14 @@ def trace_univariants(
 
 def _phase_triples(
     sys: binary_system,
-) -> list[tuple[binary_phase, binary_phase, binary_phase]]:
+) -> list[tuple[phase, phase, phase]]:
     """Enumerate the phase triples that can support a univariant curve.
 
     :param sys: Binary system whose phases are to be combined.
     :type sys: binary_system
     :return: Triples of the form (i, i, j) for i != j, followed by (i, j, k)
              for i < j < k.
-    :rtype: list[tuple[binary_phase, binary_phase, binary_phase]]
+    :rtype: list[tuple[phase, phase, phase]]
     """
     n = len(sys)
     triples = [(sys[i], sys[i], sys[j])

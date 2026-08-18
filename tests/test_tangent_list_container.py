@@ -32,8 +32,8 @@ NOT_TANGENT_IDS = ["NoneType", "int", "float",
 def tangent(phase_symmetric) -> common_tangent:
     """A converged self-tangent to use as list content."""
     ph = phase_symmetric
-    result = common_tangent(ph, ph, ph.min_1(P_TEST, T_TEST),
-                            ph.min_2(P_TEST, T_TEST), 0.5, P_TEST, T_TEST)
+    x1, x2 = ph.minima(P_TEST, T_TEST)
+    result = common_tangent(ph, ph, x1, x2, 0.5, P_TEST, T_TEST)
     assert result.valid, "fixture must produce a valid common tangent"
     return result
 

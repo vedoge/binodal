@@ -50,7 +50,7 @@ from model.solvers.univariant import (COINCIDENCE_TOL, NOT_COINCIDENT,
 from model.thermo.component import endmember
 from model.thermo.eos.birch_murnaghan import BirchMurnaghan3rd
 from model.thermo.heat_capacity.haas_fisher import HaasFisher
-from model.thermo.phase import binary_phase
+from model.thermo.phase import binary_phase, phase
 from model.thermo.system import binary_system
 
 P_REF, T_REF = 1.0e5, 298.15
@@ -237,12 +237,12 @@ def coincidence(phase_alpha, phase_beta) -> univariant:
     return univariant(phase_alpha, phase_alpha, phase_beta)
 
 
-def _G_min(phase: binary_phase, P: float, T: float) -> float:
+def _G_min(ph: phase, P: float, T: float) -> float:
     """Height of a symmetric phase's Gibbs minimum; both minima are equal."""
-    return float(phase.G(phase.min_1(P, T), P, T))
+    return float(ph.G(ph.minima(P, T)[0], P, T))
 
 
-def _T_univariant(phase_alpha: binary_phase, phase_beta: binary_phase,
+def _T_univariant(phase_alpha: phase, phase_beta: phase,
                   P: float) -> float:
     """Temperature at which the two phases' Gibbs minima sit at the same height.
 

@@ -2,7 +2,7 @@ from config import TOLERANCE, _EPS_CLAMP as _EPS, _X_TOL
 import numpy as np
 from scipy.optimize import fsolve
 from typing import Any
-from model.thermo import phase
+from model.thermo.phase import phase
 
 type num = np.number[Any]
 
@@ -42,8 +42,8 @@ class common_tangent:
         a hull construction says otherwise.
     """
 
-    ph1: phase.binary_phase
-    ph2: phase.binary_phase
+    ph1: phase
+    ph2: phase
     x1: num
     x2: num
     checkpoint: num
@@ -52,7 +52,7 @@ class common_tangent:
     valid: bool
     stable: bool
 
-    def __init__(self, ph1: phase.binary_phase, ph2: phase.binary_phase,
+    def __init__(self, ph1: phase, ph2: phase,
                  x1: num, x2: num, checkpoint: num, P: num, T: num):
         """Construct and solve for a common tangent between two phases.
 
@@ -61,9 +61,9 @@ class common_tangent:
         that bridge miscibility gaps.
 
         :param ph1: First phase.
-        :type ph1: phase.binary_phase
+        :type ph1: phase
         :param ph2: Second phase (or same phase for self-tangent).
-        :type ph2: phase.binary_phase
+        :type ph2: phase
         :param x1: Initial guess for coexistence composition in phase 1.
         :type x1: num
         :param x2: Initial guess for coexistence composition in phase 2.

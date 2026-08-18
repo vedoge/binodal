@@ -1,17 +1,98 @@
 from __future__ import annotations
 
-from typing import Any, Optional, Type
+from typing import Any, Callable, Optional
 
 import numpy as np
 from scipy.constants import R
-from scipy.optimize import brentq
+from scipy.differentiate import derivative
 
-from config import TOLERANCE, _EPS_CLAMP as _EPS
-from .component import endmember as component
-from .eos import eos
-from .heat_capacity import Cp
+from config import TOLERANCE
+from model.thermo.component import endmember as component
+from model.thermo.phase.phase import phase
 
 type num = np.number[Any]
+
+# Convergence targets for the one term of the entropy that is not closed form,
+# the temperature derivative of the equation of state pressure integral. The
+# absolute target is what makes the estimate converge at all for an EOS whose
+# volume does not depend on temperature -- a Birch-Murnaghan solid, say -- where
+# the derivative is identically zero and a relative target is unsatisfiable.
+# 1e-8 J/(mol·K) is far below any entropy difference of physical interest and
+# comfortably above the ~1e-10 noise the underlying root-finding leaves behind.
+_dVdPint_dT_RTOL = 1.0e-10
+_dVdPint_dT_ATOL = 1.0e-8
+
+
+def _dVdPint_dT(comp: component, P: num, T: num) -> num:
+    """Compute the temperature derivative of the EOS pressure integral.
+
+    Returns ``(∂/∂T) ∫ V dP`` taken from the component reference pressure to
+    ``P``, equivalently ``∫ (∂V/∂T)_P dP`` over the same interval. This is the
+    only part of :meth:`binary_phase.S` that is not closed form, and it is
+    numerical because the ``eos`` interface exposes the integral but no
+    temperature derivative of it: a closed form exists for each individual
+    equation of state, but reaching it from here would mean branching on the
+    concrete EOS, which the abstraction the project is built on forbids.
+
+    The integral vanishes identically in ``T`` when ``P`` is the reference
+    pressure, so that case short circuits and the entropy there is exact.
+
+    :param comp: Endmember whose equation of state is integrated.
+    :type comp: component
+    :param P: Upper limit of the pressure integral in Pa.
+    :type P: num
+    :param T: Temperature in K at which the derivative is taken.
+    :type T: num
+    :return: Derivative in J/(mol·K).
+    :rtype: num
+    :raises ValueError: If T is not positive, or if the extrapolation fails to
+                        converge.
+    """
+    if T <= 0:
+        raise ValueError(f"Temperature must be positive; got T={T}")
+    if P == comp.P0:
+        return 0.0
+
+    eos = comp.equation_of_state
+
+    def VdPint(T_trial: np.ndarray) -> np.ndarray:
+        # The equations of state solve a cubic or run a bracketed search per
+        # call and are scalar-only, so the elementwise loop SciPy expects here
+        # has to be written out.
+        trials = np.asarray(T_trial, dtype=float)
+        values = [float(eos.VdPint(float(t), comp.P0, P)) for t in trials.ravel()]
+        return np.array(values).reshape(trials.shape)
+
+    result = derivative(VdPint, float(T), initial_step=1.0e-3 * float(T),
+                        tolerances={"rtol": _dVdPint_dT_RTOL,
+                                    "atol": _dVdPint_dT_ATOL})
+    if not result.success:
+        raise ValueError(
+            f"Temperature derivative of the pressure integral did not converge "
+            f"at P={P}, T={T} (status={result.status}).")
+    return float(result.df)
+
+
+def _S_pure(comp: component, P: num, T: num) -> num:
+    """Compute the standard-state molar entropy of an endmember.
+
+    Assembles ``S° = S₀ + ∫ Cp/T dT - (∂/∂T) ∫ V dP``, which is
+    ``-(∂μ°/∂T)_P`` for the chemical potential ``component.mu`` builds: the
+    reference entropy, the heat capacity model, and the equation of state
+    contribute exactly the terms they contribute there, so the two cannot drift
+    apart.
+
+    :param comp: Endmember whose standard state is evaluated.
+    :type comp: component
+    :param P: Pressure in Pa.
+    :type P: num
+    :param T: Temperature in K.
+    :type T: num
+    :return: Standard-state molar entropy in J/(mol·K).
+    :rtype: num
+    """
+    return (comp.S0 + comp.Cp_model.ent_int(comp.T0, T)
+            - _dVdPint_dT(comp, P, T))
 
 # TODO - implement the correct mixing rules depending on equations of state used
 
@@ -20,7 +101,7 @@ type num = np.number[Any]
 # TODO - build an extensible excess energy model (so I can swap between one- and two- parameter Margules, etc)
 
 
-class binary_phase:
+class binary_phase(phase):
     """Binary phase with composition-dependent thermodynamic properties.
 
     Represents a single phase in a binary system with ideal mixing of components.
@@ -93,6 +174,42 @@ class binary_phase:
         V1 = self.component1.equation_of_state.V(P, T)
         V2 = self.component2.equation_of_state.V(P, T)
         return X*V1 + (1-X)*V2
+
+    def S(self, X: num, P: num, T: num) -> num:
+        """Compute molar entropy of the phase.
+
+        Calculates S = X·S₁° + (1-X)·S₂° - R[X·ln(X) + (1-X)·ln(1-X)], which is
+        ``-(∂G/∂T)_{P,X}`` term by term for the Gibbs energy :meth:`G` returns.
+        Both terms that survive the differentiation are closed form: the
+        endmember standard-state entropies come from the heat capacity model and
+        the equation of state, and the mixing term is the ideal configurational
+        entropy. The only numerical step is inside ``S°`` -- see
+        :func:`_dVdPint_dT` -- and it drops out entirely at the reference
+        pressure.
+
+        Two model assumptions are visible in what is absent. The interaction
+        parameter carries no temperature dependence, so ``W·X(1-X)`` contributes
+        no excess entropy; and volume mixes ideally, so the pressure integrals
+        are those of the pure endmembers. Both would have to be revisited
+        together with :meth:`G` if either were relaxed.
+
+        :param X: Mole fraction of component 1 in [0, 1].
+        :type X: num
+        :param P: Pressure in Pa.
+        :type P: num
+        :param T: Temperature in K.
+        :type T: num
+        :return: Molar entropy in J/(mol·K).
+        :rtype: num
+        :raises ValueError: If X < 0 or X > 1.
+        """
+        if X > 1 or X < 0:
+            raise ValueError(f"X out of range: got {X}")
+        S_endmembers = (X * _S_pure(self.component1, P, T)
+                        + (1-X) * _S_pure(self.component2, P, T))
+        if X == 0 or X == 1:
+            return S_endmembers
+        return S_endmembers - R * (X*np.log(X) + (1-X) * np.log(1-X))
 
     def Cp(self, X: num, T: num) -> num:
         """Compute heat capacity of the phase at composition.
@@ -246,26 +363,6 @@ class binary_phase:
             return None
         return 0.5 * (1.0 + np.sqrt(1 - 2*R*T/self.mixing_parameter))
 
-    def parabolic_approxn_at(self, X: num, P: num, T: num) -> np.polynomial.Polynomial:
-        """Compute parabolic (quadratic) approximation of Gibbs energy at composition.
-
-        Taylor expansion: G(x) ≈ G(X) + dG(X)·(x-X) + ½·d²G(X)·(x-X)²
-
-        :param X: Reference composition in [0, 1].
-        :type X: num
-        :param P: Pressure in Pa.
-        :type P: num
-        :param T: Temperature in K.
-        :type T: num
-        :return: Polynomial in shifted coordinate (x - X).
-        :rtype: np.polynomial.Polynomial
-        """
-        return np.polynomial.Polynomial([
-            self.G(X, P, T) - self.dG(X, P, T)*X + 0.5*self.d2G(X, P, T)*X**2,
-            self.dG(X, P, T) - self.d2G(X, P, T)*X,
-            0.5*self.d2G(X, P, T)
-        ])
-
     def is_one_canyon(self, P: num, T: num) -> bool:
         """Check if phase has single (unmixed) Gibbs energy minimum.
 
@@ -285,7 +382,7 @@ class binary_phase:
         """
         return self.mixing_parameter <= 2*R*T
 
-    def intersection_with(self, ph: binary_phase, P: num, T: num) -> Optional[np.ndarray[num]]:
+    def intersection_with(self, ph: phase, P: num, T: num) -> Optional[np.ndarray[num]]:
         """Find compositions where Gibbs energies of two phases are equal.
 
         Solves for intersections of G curves in composition space at fixed (P, T).
@@ -310,17 +407,26 @@ class binary_phase:
         two identical phases give the zero polynomial and hence no isolated
         intersections.
 
-        :param ph: Second phase to intersect with.
-        :type ph: binary_phase
+        :param ph: Second phase to intersect with. Must be another
+            ``binary_phase``: the closed form below reads its endmembers and
+            interaction parameter, which the abstract ``phase`` interface does
+            not promise.
+        :type ph: phase
         :param P: Pressure in Pa.
         :type P: num
         :param T: Temperature in K.
         :type T: num
         :return: Array of intersection compositions in [0, 1], or None if no phase.
         :rtype: Optional[np.ndarray[num]]
+        :raises TypeError: If ``ph`` is a phase of some other formalism, whose
+                           Gibbs energy this quadratic does not describe.
         """
         if ph is None:
             return None
+        if not isinstance(ph, binary_phase):
+            raise TypeError(
+                "binary_phase.intersection_with solves a regular-solution "
+                f"quadratic and needs another binary_phase, got {type(ph).__name__}.")
         A = self.component1.mu(P, T) - ph.component1.mu(P, T)
         B = self.component2.mu(P, T) - ph.component2.mu(P, T)
         dW = self.mixing_parameter - ph.mixing_parameter
@@ -334,166 +440,93 @@ class binary_phase:
                     & (roots.real >= 0.0) & (roots.real <= 1.0))
         return np.real(roots[physical]).astype(float)
 
-    def min_range(self, P: num, T: num, X_min: num, X_max: num) -> num:
-        """Find composition of Gibbs energy minimum in composition bracket.
+    def _canyons(self, P: num, T: num) -> list[tuple[float, float]]:
+        """List the composition brackets of the phase's Gibbs energy canyons.
 
-        Finds the root of dG in (X_min, X_max) using Brent's method. Pulls
-        endpoints inside (0, 1) by ε_clamp to avoid dG singularities.
-
-        :param P: Pressure in Pa.
-        :type P: num
-        :param T: Temperature in K.
-        :type T: num
-        :param X_min: Lower bracket bound in [0, 1].
-        :type X_min: num
-        :param X_max: Upper bracket bound in [0, 1].
-        :type X_max: num
-        :return: Composition where dG = 0 in bracket.
-        :rtype: num
-        :raises ValueError: If bracket is empty, inverted, outside [0,1],
-                            collapses when clamped, or contains no stationary point.
-        """
-        if not (0.0 <= X_min < X_max <= 1.0):
-            raise ValueError(
-                f"Invalid composition bracket [{X_min}, {X_max}]: "
-                "require 0 <= X_min < X_max <= 1.")
-        lo = max(X_min, _EPS)
-        hi = min(X_max, 1.0 - _EPS)
-        if lo >= hi:
-            raise ValueError(
-                f"Composition bracket [{X_min}, {X_max}] collapses once its "
-                f"endpoints are moved inside (0, 1) by {_EPS}.")
-
-        dG_lo = self.dG(lo, P, T)
-        dG_hi = self.dG(hi, P, T)
-        if dG_lo * dG_hi > 0.0:
-            sign = "positive" if dG_lo > 0.0 else "negative"
-            raise ValueError(
-                f"Gibbs energy has no stationary point in [{X_min}, {X_max}] at "
-                f"P={P}, T={T}: dG is {sign} across the whole bracket, so the "
-                "minimum over it lies on an endpoint.")
-        return brentq(lambda X: self.dG(X, P, T), lo, hi)
-
-    def min_1(self, P: num, T: num) -> num:
-        """Find composition of lower Gibbs energy minimum (X < inflection_point_1).
-
-        Finds stationary point in the lower canyon of a miscibility gap.
-        Raises ValueError if no miscibility gap exists.
+        Above the critical temperature of its gap a regular solution is convex
+        across the whole axis and has one canyon, (0, 1). Below it the spinodals
+        cut out the concave stretch and leave two, (0, IP1) and (IP2, 1). The
+        critical point itself counts as one canyon, which is the convention
+        :meth:`is_one_canyon` sets and which the spinodals agree with there --
+        both have collapsed onto X = 0.5.
 
         :param P: Pressure in Pa.
         :type P: num
         :param T: Temperature in K.
         :type T: num
-        :return: Composition where dG = 0 in lower canyon.
-        :rtype: num
-        :raises ValueError: If no miscibility gap exists (W_mix ≤ 2RT) or
-                            if canyon contains no stationary point.
+        :return: One ``(X_min, X_max)`` bracket per canyon, in ascending
+                 composition order.
+        :rtype: list[tuple[float, float]]
         """
-        X_spinodal = self.inflection_point_1(P, T)
-        if X_spinodal is None:
-            raise ValueError(
-                f"No miscibility gap at T={T} (mixing_parameter={self.mixing_parameter} <= 2RT); "
-                "there is a single Gibbs energy canyon, so min_1 is undefined."
-            )
-        return self.min_range(P, T, 0.0, X_spinodal)
+        if self.is_one_canyon(P, T):
+            return [(0.0, 1.0)]
+        return [(0.0, float(self.inflection_point_1(P, T))),
+                (float(self.inflection_point_2(P, T)), 1.0)]
 
-    def min_2(self, P: num, T: num) -> num:
-        """Find composition of upper Gibbs energy minimum (X > inflection_point_2).
+    def _minima_of(self, dG_f: Callable[[num, num, num], num],
+                   P: num, T: num) -> np.ndarray:
+        """Collect the stationary points of a composition derivative, one per canyon.
 
-        Finds stationary point in the upper canyon of a miscibility gap.
-        Raises ValueError if no miscibility gap exists.
+        Each canyon is convex, so it holds at most one stationary point and that
+        point is a minimum -- which is what makes a bracketed solve the right
+        tool here, and what a scan for sign changes over the whole axis would
+        have to filter for, since the maximum between two canyons changes sign
+        just as a minimum does.
+
+        :param dG_f: Composition derivative to find the roots of, called as
+                     ``dG_f(X, P, T)``.
+        :type dG_f: Callable[[num, num, num], num]
+        :param P: Pressure in Pa.
+        :type P: num
+        :param T: Temperature in K.
+        :type T: num
+        :return: Ascending compositions at which ``dG_f`` vanishes, one per
+                 canyon that holds a stationary point.
+        :rtype: np.ndarray
+        """
+        roots = [self._min_in(dG_f, P, T, X_min, X_max)
+                 for X_min, X_max in self._canyons(P, T)]
+        return np.array([X for X in roots if X is not None], dtype=float)
+
+    def minima(self, P: num, T: num) -> np.ndarray:
+        """Find the compositions of every interior Gibbs energy minimum.
+
+        Two entries below the critical temperature of the gap, one above it, and
+        none when the endmember tilt is steep enough to carry ``dG`` clear of
+        zero across every canyon. A tilt that clears only the upper canyon
+        leaves one entry, and that entry is the lower minimum -- the gap is
+        still there, so the length alone does not distinguish this phase from a
+        single-canyon one and callers needing that distinction should ask
+        :meth:`is_one_canyon`.
 
         :param P: Pressure in Pa.
         :type P: num
         :param T: Temperature in K.
         :type T: num
-        :return: Composition where dG = 0 in upper canyon.
-        :rtype: num
-        :raises ValueError: If no miscibility gap exists (W_mix ≤ 2RT) or
-                            if canyon contains no stationary point.
+        :return: Ascending compositions in (0, 1) where dG/dX = 0.
+        :rtype: np.ndarray
         """
-        X_spinodal = self.inflection_point_2(P, T)
-        if X_spinodal is None:
-            raise ValueError(
-                f"No miscibility gap at T={T} (mixing_parameter={self.mixing_parameter} <= 2RT); "
-                "there is a single Gibbs energy canyon, so min_2 is undefined."
-            )
-        return self.min_range(P, T, X_spinodal, 1.0)
+        return self._minima_of(self.dG, P, T)
 
-    def minimum1_mixed(self, P: num, T: num) -> num:
-        """ Returns the composition of the lower (X < 0.5) Gibbs Free Energy minimum,
-            treating the two pure components as having equal chemical potential
-            (ignoring component1.mu and component2.mu).
+    def minima_mixed(self, P: num, T: num) -> np.ndarray:
+        """Find the compositions of every mixing-only Gibbs energy minimum.
 
-            Parameters
-            ----------
-            P : num
-                Pressure (unused; retained for interface consistency, see dG_mixed)
-            T : num
-                Temperature at which to find the minimum
+        The mixing curve carries no endmember tilt and is symmetric about
+        X = 0.5, and its ideal term diverges at each pure endmember, so
+        ``dG_mixed`` changes sign across every canyon and each one therefore
+        does hold a root: two entries below the critical temperature, mirrored
+        about the midpoint, and the single entry X = 0.5 above it. Unlike
+        :meth:`minima`, this array never loses an entry of a gap that exists,
+        which is why the self-tangent seeds come from here.
 
-            Returns
-            -------
-            num
-                The mole fraction X in (0, inflection_point_1) at which dG_mixed(X, T) == 0
-
-            Raises
-            ------
-            ValueError
-                Raised if mixing_parameter <= 2*R*T, in which case there is only a single
-                Gibbs energy minimum (at X=0.5 by symmetry) rather than two, or if
-                root-finding fails to converge.
+        :param P: Pressure in Pa.
+        :type P: num
+        :param T: Temperature in K.
+        :type T: num
+        :return: Ascending compositions in (0, 1) where dG_mix/dX = 0.
+        :rtype: np.ndarray
         """
-        x1 = self.inflection_point_1(P, T)
-        if x1 is None:
-            raise ValueError(
-                f"No miscibility gap at T={T} (mixing_parameter={self.mixing_parameter} <= 2RT); "
-                "there is only one Gibbs energy minimum (X=0.5 by symmetry), not two."
-            )
-        eps = 1.0e-10
-        try:
-            # scipy implements this for us
-            return brentq(lambda X: self.dG_mixed(X, P, T), eps, x1)
-        except ValueError as e:
-            raise ValueError(
-                f"Failed to find minimum1_mixed at P={P}, T={T}: {e}") from e
-
-    def minimum2_mixed(self, P: num, T: num) -> num:
-        """ Returns the composition of the upper (X > 0.5) Gibbs Free Energy minimum,
-            treating the two pure components as having equal chemical potential
-            (ignoring component1.mu and component2.mu).
-
-            Parameters
-            ----------
-            P : num
-                Pressure (unused; retained for interface consistency, see dG_mixed)
-            T : num
-                Temperature at which to find the minimum
-
-            Returns
-            -------
-            num
-                The mole fraction X in (inflection_point_2, 1) at which dG_mixed(X, T) == 0
-
-            Raises
-            ------
-            ValueError
-                Raised if mixing_parameter <= 2*R*T, in which case there is only a single
-                Gibbs energy minimum (at X=0.5 by symmetry) rather than two, or if
-                root-finding fails to converge.
-        """
-        x2 = self.inflection_point_2(P, T)
-        if x2 is None:
-            raise ValueError(
-                f"No miscibility gap at T={T} (mixing_parameter={self.mixing_parameter} <= 2RT); "
-                "there is only one Gibbs energy minimum (X=0.5 by symmetry), not two."
-            )
-        eps = 1.0e-10
-        try:
-            return brentq(lambda X: self.dG_mixed(X, P, T), x2, 1.0 - eps)
-        except ValueError as e:
-            raise ValueError(
-                f"Failed to find minimum2_mixed at P={P}, T={T}: {e}") from e
+        return self._minima_of(self.dG_mixed, P, T)
 
     def __eq__(self, other: object) -> bool:
         """Two phases are equal when their endmembers and interaction parameter agree.
@@ -520,25 +553,3 @@ class binary_phase:
 
     def __repr__(self):
         return f"Phase component1 = {self.component1} component2 = {self.component2} param = {self.mixing_parameter}"
-
-# Implement the following:
-# Derivatives
-
-
-"""
-def dG(self, x: float, P: float, T: float) -> float  # First derivative
-def d2G(self, x: float, P: float, T: float) -> float  # Second derivative
-
-# Chemical potentials
-def mu1(self, x: float, P: float, T: float) -> float
-def mu2(self, x: float, P: float, T: float) -> float
-
-# Geometry
-def parabolic_approximation_at(self, x: float) -> Tuple[float, float, float]  # Returns (a, b, c)
-def inflection_point1(self) -> float
-def inflection_point2(self) -> float
-def is_one_canyon(self, T: float) -> bool
-def intersection_with(self, other_phase: binary_phase) -> Optional[np.ndarray]
-def minimum1_mixed(self) -> float
-def minimum2_mixed(self) -> float
-"""

@@ -6,9 +6,10 @@ the Maxwell relations they are not self-checking -- a wrong answer here is a
 plausible-looking composition rather than a broken thermodynamic identity. The
 tests therefore pin down the three ways that can go wrong:
 
-* ``min_range``/``min_1``/``min_2`` must return a *stationary point of G*, and
-  must say so explicitly when the bracket they are given contains none, rather
-  than returning a bracket endpoint or the bracket midpoint;
+* ``minima`` and the ``min_range`` behind it must return *stationary points of
+  G*, and must say so explicitly -- by omitting the entry, or by raising when a
+  bracket was named outright -- when a canyon contains none, rather than
+  returning a bracket endpoint or the bracket midpoint;
 * ``intersection_with`` must return real compositions, including when the two G
   curves are close to tangent and the crossing polynomial has a complex-conjugate
   root pair with a vanishing imaginary part;
@@ -16,10 +17,10 @@ tests therefore pin down the three ways that can go wrong:
   identifies phases with it.
 
 The symmetric phase is the workhorse here: with the same component on both sides
-the standard-state term of dG cancels, so dG == dG_mixed and the canyon minima
-must coincide with ``minimum1_mixed``/``minimum2_mixed``, which are found by
-brentq and independently tested in ``test_phase_maxwell.py``. That gives every
-minimum an analytical reference rather than a self-consistent one.
+the standard-state term of dG cancels, so dG == dG_mixed and ``minima`` must
+coincide entry for entry with ``minima_mixed``, which is found by brentq and
+independently tested in ``test_phase_maxwell.py``. That gives every minimum an
+analytical reference rather than a self-consistent one.
 """
 
 from __future__ import annotations
@@ -65,14 +66,12 @@ def test_canyon_minima_are_the_mixing_only_minima(phase_symmetric, T):
     """
     For a phase whose two endmembers are the same component the standard-state
     term of dG cancels, so dG and dG_mixed are the same function and the two
-    canyon minima must agree with minimum1_mixed/minimum2_mixed exactly.
+    two arrays of canyon minima must agree entry for entry, exactly.
     """
-    x1 = phase_symmetric.min_1(P_TEST, T)
-    x2 = phase_symmetric.min_2(P_TEST, T)
-    assert x1 == pytest.approx(
-        float(phase_symmetric.minimum1_mixed(P_TEST, T)), abs=1.0e-9)
-    assert x2 == pytest.approx(
-        float(phase_symmetric.minimum2_mixed(P_TEST, T)), abs=1.0e-9)
+    X_min = phase_symmetric.minima(P_TEST, T)
+    X_mixed = phase_symmetric.minima_mixed(P_TEST, T)
+    assert len(X_min) == len(X_mixed) == 2
+    assert X_min == pytest.approx(X_mixed, abs=1.0e-9)
 
 
 @pytest.mark.parametrize("T", T_BELOW_TC)
@@ -82,7 +81,7 @@ def test_canyon_minima_are_stationary_and_convex(phase_symmetric, T):
     curvature is positive, which is what makes it a valid seed for a common
     tangent. Returning an inflection point instead would satisfy neither.
     """
-    for x in (phase_symmetric.min_1(P_TEST, T), phase_symmetric.min_2(P_TEST, T)):
+    for x in phase_symmetric.minima(P_TEST, T):
         assert abs(float(phase_symmetric.dG(x, P_TEST, T))) < 1.0e-6 * R * T
         assert float(phase_symmetric.d2G(x, P_TEST, T)) > 0.0
 
@@ -97,10 +96,9 @@ def test_canyon_minima_lie_strictly_inside_their_canyons(phase_symmetric, T):
     """
     i1 = phase_symmetric.inflection_point_1(P_TEST, T)
     i2 = phase_symmetric.inflection_point_2(P_TEST, T)
-    x1 = phase_symmetric.min_1(P_TEST, T)
-    x2 = phase_symmetric.min_2(P_TEST, T)
-    assert 0.0 < x1 < i1, f"min_1 = {x1} is not strictly inside (0, {i1})"
-    assert i2 < x2 < 1.0, f"min_2 = {x2} is not strictly inside ({i2}, 1)"
+    x1, x2 = phase_symmetric.minima(P_TEST, T)
+    assert 0.0 < x1 < i1, f"lower minimum {x1} is not strictly inside (0, {i1})"
+    assert i2 < x2 < 1.0, f"upper minimum {x2} is not strictly inside ({i2}, 1)"
 
 
 @pytest.mark.parametrize("T", T_BELOW_TC)
@@ -111,7 +109,7 @@ def test_min_range_finds_the_stationary_point_of_a_sub_bracket(phase_symmetric, 
     bisection that stepped in the wrong direction would instead return whichever
     endpoint it was driven onto and would move with the bracket.
     """
-    x1 = float(phase_symmetric.minimum1_mixed(P_TEST, T))
+    x1 = float(phase_symmetric.minima_mixed(P_TEST, T)[0])
     lo, hi = 0.5 * x1, min(0.5 * (x1 + phase_symmetric.inflection_point_1(P_TEST, T)), 1.0)
     found = phase_symmetric.min_range(P_TEST, T, lo, hi)
     assert found == pytest.approx(x1, abs=1.0e-9)
@@ -131,8 +129,11 @@ def test_min_range_rejects_a_bracket_with_no_stationary_point(phase_regular):
 
     with pytest.raises(ValueError, match="no stationary point"):
         phase_regular.min_range(P_TEST, T, i2, 1.0)
-    with pytest.raises(ValueError, match="no stationary point"):
-        phase_regular.min_2(P_TEST, T)
+    # ``minima`` reports the same fact by its length: two canyons, one entry.
+    assert not phase_regular.is_one_canyon(P_TEST, T)
+    X_min = phase_regular.minima(P_TEST, T)
+    assert len(X_min) == 1
+    assert X_min[0] < i2
 
 
 def test_min_range_rejects_a_degenerate_bracket(phase_symmetric):
@@ -145,19 +146,20 @@ def test_min_range_rejects_a_degenerate_bracket(phase_symmetric):
         phase_symmetric.min_range(P_TEST, 400.0, 0.5, 0.5)
 
 
-def test_canyon_minima_raise_above_the_critical_temperature(phase_regular):
+def test_one_canyon_leaves_a_single_minimum(phase_regular, phase_symmetric):
     """
-    Above T = W / (2R) there is a single canyon, so min_1 and min_2 have no
-    bracket to work in. They must say so as clearly as minimum1_mixed and
-    minimum2_mixed do, rather than failing on the None returned by the
-    inflection-point accessors.
+    Above T = W / (2R) there is a single canyon, so there is a single minimum to
+    report and the arrays must be one entry long rather than two. The spinodal
+    accessors return None there, and the minima walk must take that as "one
+    bracket spanning the axis" rather than failing on it.
     """
     T_above = W_REGULAR / (2.0 * R) * 1.05
     assert phase_regular.inflection_point_1(P_TEST, T_above) is None
-    with pytest.raises(ValueError, match="No miscibility gap"):
-        phase_regular.min_1(P_TEST, T_above)
-    with pytest.raises(ValueError, match="No miscibility gap"):
-        phase_regular.min_2(P_TEST, T_above)
+    assert len(phase_regular.minima(P_TEST, T_above)) == 1
+    assert len(phase_regular.minima_mixed(P_TEST, T_above)) == 1
+    # The untilted curve puts that single minimum at the midpoint by symmetry.
+    assert phase_symmetric.minima_mixed(P_TEST, T_above)[0] == pytest.approx(0.5)
+    assert phase_symmetric.minima(P_TEST, T_above)[0] == pytest.approx(0.5)
 
 
 @pytest.mark.parametrize("T", T_BELOW_TC + (

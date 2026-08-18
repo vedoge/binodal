@@ -70,10 +70,9 @@ def test_a_miscibility_gap_still_yields_its_tangent(phase_symmetric):
     gap at 400 K spans nearly the whole axis, so its tangent is as far from
     degenerate as the check will ever have to judge.
     """
+    x1, x2 = phase_symmetric.minima(P_TEST, T_TEST)
     tangent = common_tangent(phase_symmetric, phase_symmetric,
-                             phase_symmetric.min_1(P_TEST, T_TEST),
-                             phase_symmetric.min_2(P_TEST, T_TEST),
-                             0.5, P_TEST, T_TEST)
+                             x1, x2, 0.5, P_TEST, T_TEST)
     assert tangent.valid
     assert not tangent.is_degenerate()
     assert tangent.x2 - tangent.x1 > _X_TOL
@@ -127,8 +126,10 @@ def test_a_gapped_phase_gets_its_self_tangent_built(phase_symmetric):
     assert len(built) == 1
     tangent = built[0]
     assert tangent.valid
-    assert tangent.x1 == pytest.approx(phase_symmetric.min_1(P_TEST, T_TEST))
-    assert tangent.x2 == pytest.approx(phase_symmetric.min_2(P_TEST, T_TEST))
+    X_min = phase_symmetric.minima(P_TEST, T_TEST)
+    assert len(X_min) == 2
+    assert tangent.x1 == pytest.approx(X_min[0])
+    assert tangent.x2 == pytest.approx(X_min[1])
 
 
 def test_a_gapless_phase_gets_no_self_tangent(gapless):
@@ -144,20 +145,20 @@ def test_a_tilted_gap_still_gets_its_self_tangent(phase_regular, phase_symmetric
     """
     phase_regular has a spinodal at 400 K but its endmembers differ by ~56
     kJ/mol, which tilts G enough that the upper canyon holds no *stationary
-    point* -- ``min_2`` raises. The gap itself is untouched by that tilt, and the
-    tie line must still be found.
+    point* -- ``minima`` comes back one entry short. The gap itself is untouched
+    by that tilt, and the tie line must still be found.
 
     The two are separate facts and were once conflated: a missing stationary
     point was read as a missing gap, and this phase's two-phase field was
     dropped. What actually happens is that the linear endmember term cancels
     from both common-tangent conditions, so the contact compositions are fixed
     by the mixing model alone -- identical to those of the symmetric phase over
-    the same model, as asserted below. ``minimum1_mixed``/``minimum2_mixed``
-    share that invariance, which is why ``_self_tangent`` seeds from them.
+    the same model, as asserted below. ``minima_mixed`` shares that invariance
+    and keeps both entries, which is why ``_self_tangent`` seeds from it.
     """
     assert not phase_regular.is_one_canyon(P_TEST, T_TEST)
-    with pytest.raises(ValueError, match="no stationary point"):
-        phase_regular.min_2(P_TEST, T_TEST)
+    assert len(phase_regular.minima(P_TEST, T_TEST)) == 1
+    assert len(phase_regular.minima_mixed(P_TEST, T_TEST)) == 2
 
     built = _self_tangent(phase_regular, P_TEST, T_TEST)
     assert len(built) == 1

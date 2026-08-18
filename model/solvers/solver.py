@@ -6,7 +6,7 @@ from typing import Any
 from .common_tangent import common_tangent
 from .stable_sequence import find_stability, stable_sequence
 from .tangent_list import tangent_list
-from model.thermo import binary_system, binary_phase
+from model.thermo import binary_system, phase
 
 type num = np.number[Any]
 
@@ -21,7 +21,7 @@ def build_tangents(sys: binary_system, P: num, T: num) -> tangent_list:
     included: a tangent between two phases is the same tangent whichever way
     round the pair is taken, so visiting both orders would return every tangent
     twice. The diagonal is the self-tangent case, and it is selected by index
-    rather than by comparing the phases, since ``binary_phase.__eq__`` compares
+    rather than by comparing the phases, since ``phase.__eq__`` compares
     by value -- two distinct but identical phases in the same system are still
     two entries to be paired, not one phase to be tangent to itself.
 
@@ -54,13 +54,13 @@ def build_tangents(sys: binary_system, P: num, T: num) -> tangent_list:
     return tangents
 
 
-def _pairwise_tangents(ph1: binary_phase, ph2: binary_phase, P: num, T: num) -> tangent_list:
+def _pairwise_tangents(ph1: phase, ph2: phase, P: num, T: num) -> tangent_list:
     """Construct common tangents between two distinct phases.
 
     :param ph1: First phase.
-    :type ph1: binary_phase
+    :type ph1: phase
     :param ph2: Second phase.
-    :type ph2: binary_phase
+    :type ph2: phase
     :param P: Pressure in Pa.
     :type P: num
     :param T: Temperature in K.
@@ -70,8 +70,13 @@ def _pairwise_tangents(ph1: binary_phase, ph2: binary_phase, P: num, T: num) -> 
     """
     tangents = tangent_list()
     # ``intersection_with`` already restricts its roots to the real interval
-    # [0, 1], so no further filtering is needed here.
+    # [0, 1], so no further filtering is needed here. What it does not promise is
+    # that there are any: the interface allows None, and two curves that never
+    # meet return an empty array. Either way there is no crossing to seed a
+    # solve at, and the pair contributes nothing.
     intersections = ph1.intersection_with(ph2, P, T)
+    if intersections is None or len(intersections) == 0:
+        return tangents
     for i in intersections:
         x1 = _get_guess(ph1, ph2, i, P, T)
         x2 = _get_guess(ph2, ph1, i, P, T)
@@ -80,7 +85,7 @@ def _pairwise_tangents(ph1: binary_phase, ph2: binary_phase, P: num, T: num) -> 
     return tangents
 
 
-def _get_guess(ph1: binary_phase, ph2: binary_phase, checkpoint: num, P: num, T: num) -> num:
+def _get_guess(ph1: phase, ph2: phase, checkpoint: num, P: num, T: num) -> num:
     """Choose a seed composition on ``ph1`` for a tangent solve at a crossing.
 
     Where ``ph1`` is locally convex the checkpoint is already a usable seed. Where
@@ -102,9 +107,9 @@ def _get_guess(ph1: binary_phase, ph2: binary_phase, checkpoint: num, P: num, T:
     this function needs them.
 
     :param ph1: Phase to seed a composition on.
-    :type ph1: binary_phase
+    :type ph1: phase
     :param ph2: The phase ``ph1`` crosses at the checkpoint.
-    :type ph2: binary_phase
+    :type ph2: phase
     :param checkpoint: Composition at which the two Gibbs curves cross.
     :type checkpoint: num
     :param P: Pressure in Pa.
@@ -129,7 +134,7 @@ def _get_guess(ph1: binary_phase, ph2: binary_phase, checkpoint: num, P: num, T:
         return 0.5*(1.0 + ph1.inflection_point_2(P, T))
 
 
-def _self_tangent(ph: binary_phase, P: num, T: num) -> tangent_list:
+def _self_tangent(ph: phase, P: num, T: num) -> tangent_list:
     """
     Construct common tangent of a phase with itself.
 
@@ -142,39 +147,51 @@ def _self_tangent(ph: binary_phase, P: num, T: num) -> tangent_list:
     potential. Writing G as a linear term plus a mixing term, the linear part
     contributes equally to both common-tangent conditions -- equal slopes, and a
     chord slope matching them -- so it cancels from each, and the contact
-    compositions depend only on the mixing model. ``minimum1_mixed`` and
-    ``minimum2_mixed`` have that same invariance, so they land on the answer
-    whatever the endmembers do.
+    compositions depend only on the mixing model. ``minima_mixed`` has that same
+    invariance, so its entries land on the answer whatever the endmembers do.
 
-    ``min_1``/``min_2`` do not. They are stationary points of the tilted curve,
+    ``minima`` does not. Its entries are stationary points of the tilted curve,
     and a large enough endmember offset pushes the upper one off the composition
-    axis entirely, so ``min_2`` ceases to exist while the gap it was standing in
-    is still there. Reading that as "no gap" drops a real two-phase field.
+    axis entirely, so the array comes back one entry short while the gap it was
+    standing in is still there. Reading that as "no gap" drops a real two-phase
+    field.
 
     The spinodals do not work either: they are where d²G vanishes, which is
     exactly where the Jacobian of the equal-chemical-potential system becomes
     singular, and a solve started there converges on the trivial solution
     x1 == x2 rather than on the tie line.
 
-    Both mixing minima are guaranteed to resolve here: the early return above
-    leaves W_mix > 2RT strictly, which is the condition under which the spinodals
-    they bracket against exist.
+    The outermost two entries seed the solve. For the one-parameter model in use
+    that is the whole array, since a gap has exactly two mixing minima; taking
+    the ends rather than positions 0 and 1 is what keeps this correct for a
+    solution model whose mixing curve has more canyons than two, where the
+    widest pair is the tie line the hull walk will care about.
 
     :param ph: Phase to analyze.
-    :type ph: binary_phase
+    :type ph: phase
     :param P: Pressure in Pa.
     :type P: num
     :param T: Temperature in K.
     :type T: num
     :return: The phase's self-tangent, or an empty list if it has no miscibility gap.
     :rtype: tangent_list
-    :raises ValueError: If the phase has a gap but no tangent spans it.
+    :raises ValueError: If the phase has a gap but no tangent spans it, or if it
+                        reports a gap its mixing curve does not corroborate.
     """
     self_tangents = tangent_list()
     if ph.is_one_canyon(P, T):
         return self_tangents  # no miscibility gap exists
-    x1 = ph.minimum1_mixed(P, T)
-    x2 = ph.minimum2_mixed(P, T)
+    X_mixed = ph.minima_mixed(P, T)
+    if len(X_mixed) < 2:
+        # A phase past its critical point has already returned above, so a gap
+        # with fewer than two mixing minima is a phase disagreeing with itself
+        # rather than a state with no tie line. Seeding a solve on one foot
+        # would converge on the trivial x1 == x2; say so instead.
+        raise ValueError(
+            f"Phase reports a miscibility gap at P={P}, T={T} but its mixing "
+            f"curve yields {len(X_mixed)} minima, so there are not two feet to "
+            f"seed a self-tangent on:\n{str(ph)}")
+    x1, x2 = float(X_mixed[0]), float(X_mixed[-1])
     # hardcoded for now - will change later when we have more stuff happening.
     checkpoint = 0.5
     tangent = common_tangent(ph, ph, x1, x2, checkpoint, P, T)

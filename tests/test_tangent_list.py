@@ -29,8 +29,7 @@ def self_tangent(phase_symmetric):
     canyon minima, so the seeds are already the answer and the solve is
     unambiguous.
     """
-    x1 = phase_symmetric.min_1(P_TEST, T_TEST)
-    x2 = phase_symmetric.min_2(P_TEST, T_TEST)
+    x1, x2 = phase_symmetric.minima(P_TEST, T_TEST)
     tangent = common_tangent(phase_symmetric, phase_symmetric,
                              x1, x2, 0.5, P_TEST, T_TEST)
     assert tangent.valid, "fixture must produce a valid common tangent"

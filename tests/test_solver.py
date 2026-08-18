@@ -19,15 +19,15 @@ answers checkable at all. A self-tangent's contact compositions do not depend on
 the endmember potentials -- writing G as a linear term plus a mixing term, the
 linear part cancels from both common-tangent conditions -- so a tilted phase and
 a symmetric one over the same mixing model must produce the *same* tie line. And
-that tie line is independently computable from ``minimum1_mixed`` and
-``minimum2_mixed``, which is where the assertions below get their expected
-values from.
+that tie line is independently computable from ``minima_mixed``, which is where
+the assertions below get their expected values from.
 
 All quantities are SI (see CLAUDE.md).
 """
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 
 from model.solvers.solver import (_get_guess, _pairwise_tangents,
@@ -244,17 +244,16 @@ def test_a_phase_with_a_miscibility_gap_yields_a_self_tangent(phase_symmetric):
 def test_the_self_tangent_lands_on_the_mixing_minima(phase_symmetric):
     """
     The tie line the scan reports is the one independently computable from
-    ``minimum1_mixed`` and ``minimum2_mixed``.
+    ``minima_mixed``.
 
     This is the check that the scan found the *right* tangent and not merely a
     converged one: the expected compositions come from the phase's own mixing
     model, with no reference to the solver.
     """
     tangent = build_tangents(binary_system(phase_symmetric), P_TEST, T_GAP)[0]
-    assert float(tangent.x1) == pytest.approx(
-        float(phase_symmetric.minimum1_mixed(P_TEST, T_GAP)), abs=1.0e-6)
-    assert float(tangent.x2) == pytest.approx(
-        float(phase_symmetric.minimum2_mixed(P_TEST, T_GAP)), abs=1.0e-6)
+    x1, x2 = phase_symmetric.minima_mixed(P_TEST, T_GAP)
+    assert float(tangent.x1) == pytest.approx(float(x1), abs=1.0e-6)
+    assert float(tangent.x2) == pytest.approx(float(x2), abs=1.0e-6)
 
 
 def test_a_tilted_phase_has_a_gap_its_stationary_points_do_not_show(phase_regular):
@@ -262,17 +261,18 @@ def test_a_tilted_phase_has_a_gap_its_stationary_points_do_not_show(phase_regula
     A phase can have a miscibility gap while its upper canyon has no stationary
     point, and the two must not be conflated.
 
-    ``phase_regular``'s endmembers differ enough that ``min_2`` runs off the end
-    of the composition axis and raises, yet the curve is plainly concave at
-    X = 0.5 and ``is_one_canyon`` agrees there is a gap. Seeding the scan from
-    the stationary points therefore used to drop this phase's tie line entirely,
-    which is why the seeds come from the mixing minima instead.
+    ``phase_regular``'s endmembers differ enough that the upper stationary point
+    runs off the end of the composition axis, so ``minima`` reports one entry,
+    yet the curve is plainly concave at X = 0.5 and ``is_one_canyon`` agrees
+    there is a gap. Seeding the scan from the stationary points therefore used
+    to drop this phase's tie line entirely, which is why the seeds come from the
+    mixing minima -- two entries here -- instead.
     """
     assert float(phase_regular.d2G(0.5, P_TEST, T_GAP)) < 0.0
     assert not phase_regular.is_one_canyon(P_TEST, T_GAP)
 
-    with pytest.raises(ValueError, match="no stationary point"):
-        phase_regular.min_2(P_TEST, T_GAP)
+    assert len(phase_regular.minima(P_TEST, T_GAP)) == 1
+    assert len(phase_regular.minima_mixed(P_TEST, T_GAP)) == 2
 
     assert len(build_tangents(binary_system(phase_regular), P_TEST, T_GAP)) == 1
 
@@ -395,12 +395,29 @@ def test_a_gapped_phase_that_yields_no_tangent_is_reported(phase_symmetric, monk
     -- so the seeds are collapsed onto a single point to force it, and the
     message is checked for the parameters needed to diagnose a real occurrence.
     """
-    monkeypatch.setattr(type(phase_symmetric), "minimum1_mixed",
-                        lambda self, P, T: 0.5)
-    monkeypatch.setattr(type(phase_symmetric), "minimum2_mixed",
-                        lambda self, P, T: 0.5)
+    monkeypatch.setattr(type(phase_symmetric), "minima_mixed",
+                        lambda self, P, T: np.array([0.5, 0.5]))
 
     with pytest.raises(ValueError, match="No common tangent was found"):
+        build_tangents(binary_system(phase_symmetric), P_TEST, T_GAP)
+
+
+def test_a_gap_whose_mixing_curve_has_no_two_feet_is_reported(phase_symmetric,
+                                                              monkeypatch):
+    """
+    A gap the mixing curve cannot corroborate is an error, not an empty answer.
+
+    ``_self_tangent`` unpacks two feet from ``minima_mixed`` and has already
+    returned for the phase with no gap, so a shorter array means the phase is
+    disagreeing with itself. Seeding a solve on one foot would converge on the
+    trivial x1 == x2, and returning nothing would lose a two-phase field the
+    diagram needs, so the length is guarded and the state named in the message.
+    """
+    assert not phase_symmetric.is_one_canyon(P_TEST, T_GAP)
+    monkeypatch.setattr(type(phase_symmetric), "minima_mixed",
+                        lambda self, P, T: np.array([0.5]))
+
+    with pytest.raises(ValueError, match=f"P={P_TEST}, T={T_GAP}"):
         build_tangents(binary_system(phase_symmetric), P_TEST, T_GAP)
 
 

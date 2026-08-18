@@ -334,6 +334,18 @@ def comp_ideal(vdw_ideal: VanDerWaals, cp_constant: HaasFisher) -> endmember:
     return endmember(vdw_ideal, cp_constant, np.array([P0, T0, 0.0, 100.0]))
 
 
+@pytest.fixture
+def comp_solid_a(bm3_a: BirchMurnaghan3rd, cp_a: HaasFisher) -> endmember:
+    """Condensed endmember 1: the periclase-like solid, same reference state as comp_a."""
+    return endmember(bm3_a, cp_a, np.array([P0, T0, -1.0e5, 200.0]))
+
+
+@pytest.fixture
+def comp_solid_b(bm3_b: BirchMurnaghan3rd, cp_b: HaasFisher) -> endmember:
+    """Condensed endmember 2: the softer solid, same reference state as comp_b."""
+    return endmember(bm3_b, cp_b, np.array([P0, T0, -1.5e5, 220.0]))
+
+
 # ---------------------------------------------------------------------------
 # Fixtures: phases
 # ---------------------------------------------------------------------------
@@ -357,6 +369,26 @@ def phase_regular(comp_a: endmember, comp_b: endmember) -> binary_phase:
 def phase_ideal(comp_a: endmember, comp_b: endmember) -> binary_phase:
     """Ideal solution (W = 0): no excess Gibbs energy, no miscibility gap."""
     return binary_phase(comp_a, comp_b, 0.0)
+
+
+@pytest.fixture
+def phase_solid(comp_solid_a: endmember, comp_solid_b: endmember) -> binary_phase:
+    """
+    Regular solution of two Birch-Murnaghan solids.
+
+    Where the van der Waals phases above cease to exist at non-positive
+    pressure, a solid does not: stretched past the volume it takes at zero
+    pressure it sits under tension, at a negative pressure its equation of state
+    describes perfectly well. That makes this the fixture the tension branch of
+    the pressure inversion is tested on, and hence the one on which F and U are
+    exercised over the whole pressure axis rather than half of it.
+
+    The stretching does end somewhere. Each endmember has a tensile spinodal --
+    near -28 GPa for the stiffer one and -15 GPa for the softer -- past which
+    ``BirchMurnaghan3rd.V`` has no root to return, and the mixture inherits the
+    nearer of the two at around -12.6 GPa at mid composition.
+    """
+    return binary_phase(comp_solid_a, comp_solid_b, W_REGULAR)
 
 
 @pytest.fixture

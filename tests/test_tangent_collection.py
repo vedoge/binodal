@@ -142,8 +142,8 @@ def test_a_gap_that_cannot_be_bridged_is_empty_not_an_exception(
     solve return compositions that cannot be a tangent.
     """
     monkeypatch.setattr(common_tangent, "solve_equilibrium", lambda self: None)
-    monkeypatch.setattr(binary_phase, "minimum1_mixed", lambda self, P, T: 0.5)
-    monkeypatch.setattr(binary_phase, "minimum2_mixed", lambda self, P, T: 0.5)
+    monkeypatch.setattr(binary_phase, "minima_mixed",
+                        lambda self, P, T: np.array([0.5, 0.5]))
 
     with pytest.raises(ValueError, match="No common tangent was found"):
         _self_tangent(phase_symmetric, P_TEST, T_GAP)
@@ -181,10 +181,9 @@ def test_the_same_phase_twice_gives_the_self_tangent(phase_symmetric,
     bridged = _admissible_tangents(phase_symmetric, phase_symmetric, P_TEST, T_GAP)
     assert len(bridged) == 1
     assert bridged[0].ph1 == phase_symmetric and bridged[0].ph2 == phase_symmetric
-    assert float(bridged[0].x1) == pytest.approx(
-        float(phase_symmetric.min_1(P_TEST, T_GAP)), abs=1.0e-6)
-    assert float(bridged[0].x2) == pytest.approx(
-        float(phase_symmetric.min_2(P_TEST, T_GAP)), abs=1.0e-6)
+    x1, x2 = phase_symmetric.minima(P_TEST, T_GAP)
+    assert float(bridged[0].x1) == pytest.approx(float(x1), abs=1.0e-6)
+    assert float(bridged[0].x2) == pytest.approx(float(x2), abs=1.0e-6)
 
 
 # ---------------------------------------------------------------------------

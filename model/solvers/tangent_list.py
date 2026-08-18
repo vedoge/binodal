@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections import UserList
 from typing import Iterable, Optional, Union, overload
 
-from model.thermo.phase import binary_phase
+from model.thermo.phase import phase
 
 from .common_tangent import common_tangent
 
@@ -100,7 +100,7 @@ class tangent_list(UserList):
                 "Can only set common_tangent objects in tangent_list.")
         super().__setitem__(index, tangent)
 
-    def between(self, ph1: binary_phase, ph2: binary_phase) -> tangent_list:
+    def between(self, ph1: phase, ph2: phase) -> tangent_list:
         """Find common tangents connecting two phases.
 
         Returns tangents that connect ph1 and ph2. Match is order-independent
@@ -108,9 +108,9 @@ class tangent_list(UserList):
         Passing the same phase twice finds self-tangents (miscibility-gap bridges).
 
         :param ph1: First phase.
-        :type ph1: binary_phase
+        :type ph1: phase
         :param ph2: Second phase (or same phase for self-tangents).
-        :type ph2: binary_phase
+        :type ph2: phase
         :return: Subset of tangents connecting the two phases.
         :rtype: tangent_list
         """

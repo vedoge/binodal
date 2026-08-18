@@ -21,7 +21,7 @@ from typing import Any, Iterator, NamedTuple, Optional, Union
 import numpy as np
 
 from config import TOLERANCE
-from model.thermo.phase import binary_phase
+from model.thermo.phase import phase
 from model.thermo.system import binary_system
 
 from .common_tangent import common_tangent
@@ -31,7 +31,7 @@ type num = np.number[Any]
 
 # A stable stretch of the composition axis is held either by a single phase or
 # by a two-phase coexistence (a common tangent).
-type stable_object = Union[binary_phase, common_tangent]
+type stable_object = Union[phase, common_tangent]
 
 
 class segment(NamedTuple):
@@ -114,9 +114,9 @@ class stable_sequence:
         :raises ValueError: If X lies outside [0, 1] or precedes the previous
             segment, either of which would mean the walk moved backwards.
         """
-        if not isinstance(stable, (binary_phase, common_tangent)):
+        if not isinstance(stable, (phase, common_tangent)):
             raise TypeError(
-                "A stable_sequence holds binary_phase and common_tangent "
+                "A stable_sequence holds phase and common_tangent "
                 f"objects; received {type(stable)}.")
         if not (0.0 <= X <= 1.0):
             raise ValueError(f"Composition out of range: got {X}.")
@@ -176,17 +176,17 @@ class stable_sequence:
             seg.stable for seg in self.segments
             if isinstance(seg.stable, common_tangent))
 
-    def phases(self) -> list[binary_phase]:
+    def phases(self) -> list[phase]:
         """Return the stable single-phase fields, in order of increasing composition.
 
         A phase appears once per stretch it holds, so a phase stable on both
         sides of a miscibility gap appears twice.
 
         :return: The phases that lie on the lower convex hull.
-        :rtype: list[binary_phase]
+        :rtype: list[phase]
         """
         return [seg.stable for seg in self.segments
-                if isinstance(seg.stable, binary_phase)]
+                if isinstance(seg.stable, phase)]
 
     def __len__(self) -> int:
         """Return the number of segments.
@@ -295,7 +295,7 @@ def find_stability(sys: binary_system, tangents: Optional[tangent_list],
         "cycling rather than advancing along the composition axis.")
 
 
-def first_stable_phase(sys: binary_system, P: num, T: num) -> binary_phase:
+def first_stable_phase(sys: binary_system, P: num, T: num) -> phase:
     """Find the phase with the lowest Gibbs energy at the X = 0 edge.
 
     Ties at the edge are broken away from it, since two curves meeting at X = 0
@@ -311,7 +311,7 @@ def first_stable_phase(sys: binary_system, P: num, T: num) -> binary_phase:
     :param T: Temperature in K.
     :type T: num
     :return: The phase stable at the X = 0 edge.
-    :rtype: binary_phase
+    :rtype: phase
     :raises ValueError: If the system holds no phases.
     """
     if sys is None or len(sys) == 0:
@@ -331,7 +331,7 @@ def first_stable_phase(sys: binary_system, P: num, T: num) -> binary_phase:
     return first
 
 
-def _next_stable_tangent(tangents: tangent_list, ph: binary_phase,
+def _next_stable_tangent(tangents: tangent_list, ph: phase,
                          X: num) -> Optional[common_tangent]:
     """Select the tangent to wrap onto from the currently stable phase.
 
@@ -347,7 +347,7 @@ def _next_stable_tangent(tangents: tangent_list, ph: binary_phase,
     :param tangents: Candidate common tangents.
     :type tangents: tangent_list
     :param ph: Currently stable phase, which the tangent must begin on.
-    :type ph: binary_phase
+    :type ph: phase
     :param X: Composition already reached; tangents starting before it are
         behind the walk and are skipped.
     :type X: num
@@ -386,14 +386,14 @@ def _wraps_tighter(candidate: common_tangent, best: common_tangent) -> bool:
     return bool(candidate.mu_2() < best.mu_2() - TOLERANCE)
 
 
-def _tie_break_X(ph1: binary_phase, ph2: binary_phase,
+def _tie_break_X(ph1: phase, ph2: phase,
                  P: num, T: num) -> num:
     """Choose a composition at which to compare two curves that meet at X = 0.
 
     :param ph1: First phase.
-    :type ph1: binary_phase
+    :type ph1: phase
     :param ph2: Second phase.
-    :type ph2: binary_phase
+    :type ph2: phase
     :param P: Pressure in Pa.
     :type P: num
     :param T: Temperature in K.

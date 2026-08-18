@@ -26,7 +26,7 @@ import numpy as np
 import pytest
 
 from model.solvers.common_tangent import NO_COMMON_TANGENT, common_tangent
-from model.thermo.phase import binary_phase
+from model.thermo.phase import binary_phase, phase
 from tests.conftest import W_REGULAR, rel_err
 
 P_TEST = 1.0e5
@@ -34,7 +34,7 @@ T_TEST = 400.0  # below Tc = W/2R ~ 722 K, so the symmetric phase has a gap
 
 
 @pytest.fixture
-def tangent(phase_symmetric: binary_phase) -> common_tangent:
+def tangent(phase_symmetric: phase) -> common_tangent:
     """
     The miscibility-gap self-tangent of the symmetric phase at 400 K.
 
@@ -44,8 +44,8 @@ def tangent(phase_symmetric: binary_phase) -> common_tangent:
     either end.
     """
     ph = phase_symmetric
-    result = common_tangent(ph, ph, ph.min_1(P_TEST, T_TEST),
-                            ph.min_2(P_TEST, T_TEST), 0.5, P_TEST, T_TEST)
+    x1, x2 = ph.minima(P_TEST, T_TEST)
+    result = common_tangent(ph, ph, x1, x2, 0.5, P_TEST, T_TEST)
     assert result.valid, "fixture must produce a valid common tangent"
     return result
 
@@ -184,8 +184,8 @@ def test_reversed_seeds_produce_the_same_ordered_tangent(phase_symmetric, tangen
     end its seeds correspond to.
     """
     ph = phase_symmetric
-    reversed_seeds = common_tangent(ph, ph, ph.min_2(P_TEST, T_TEST),
-                                    ph.min_1(P_TEST, T_TEST), 0.5, P_TEST, T_TEST)
+    x1, x2 = ph.minima(P_TEST, T_TEST)
+    reversed_seeds = common_tangent(ph, ph, x2, x1, 0.5, P_TEST, T_TEST)
     assert reversed_seeds.valid
     assert float(reversed_seeds.x1) < float(reversed_seeds.x2)
     assert rel_err(float(reversed_seeds.x1), float(tangent.x1)) < 1.0e-9

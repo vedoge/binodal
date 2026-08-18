@@ -287,7 +287,7 @@ def test_reported_intersections_have_equal_gibbs_energies(phase_regular, phase_i
 
 
 # ---------------------------------------------------------------------------
-# min_range and the canyon minima
+# min_range and the arrays of canyon minima
 # ---------------------------------------------------------------------------
 
 
@@ -344,23 +344,24 @@ def test_min_range_finds_a_stationary_point(phase_symmetric):
 
 
 def test_the_two_canyon_minima_of_a_symmetric_phase_mirror_each_other(phase_symmetric):
-    """G(X) = G(1 - X) forces min_1 = 1 - min_2."""
-    lower = phase_symmetric.min_1(P_TEST, T_GAP)
-    upper = phase_symmetric.min_2(P_TEST, T_GAP)
+    """G(X) = G(1 - X) forces the two entries to mirror about the midpoint."""
+    lower, upper = phase_symmetric.minima(P_TEST, T_GAP)
     assert rel_err(lower, 1.0 - upper) < 1.0e-9
 
 
-@pytest.mark.parametrize("minimum", ["min_1", "min_2", "minimum1_mixed", "minimum2_mixed"])
-def test_the_canyon_minima_are_undefined_without_a_miscibility_gap(phase_regular, minimum):
+@pytest.mark.parametrize("minima", ["minima", "minima_mixed"])
+def test_the_canyon_minima_collapse_to_one_entry_without_a_gap(phase_regular, minima):
     """
-    Above the critical temperature there is one canyon, so asking for the lower
-    or upper one of two is a question with no answer.
+    Above the critical temperature there is one canyon, so there is one minimum
+    to report rather than two.
 
-    All four accessors report it the same way, which is what lets a caller treat
-    "no gap" as a single condition instead of four.
+    Both arrays say it the same way -- by their length -- which is what lets a
+    caller treat "no gap" as a single condition instead of one per accessor, and
+    what distinguishes it from the gap whose upper stationary point has been
+    tilted off the axis.
     """
-    with pytest.raises(ValueError, match="No miscibility gap"):
-        getattr(phase_regular, minimum)(P_TEST, T_NO_GAP)
+    assert phase_regular.is_one_canyon(P_TEST, T_NO_GAP)
+    assert len(getattr(phase_regular, minima)(P_TEST, T_NO_GAP)) == 1
 
 
 def test_the_mixed_minima_are_symmetric_about_the_midpoint(phase_regular):
@@ -371,29 +372,27 @@ def test_the_mixed_minima_are_symmetric_about_the_midpoint(phase_regular):
     That symmetry is the point of the mixed variant: it isolates the mixing
     contribution from the endmember offset.
     """
-    lower = phase_regular.minimum1_mixed(P_TEST, T_GAP)
-    upper = phase_regular.minimum2_mixed(P_TEST, T_GAP)
+    lower, upper = phase_regular.minima_mixed(P_TEST, T_GAP)
     assert rel_err(lower, 1.0 - upper) < 1.0e-9
     assert abs(float(phase_regular.dG_mixed(lower, P_TEST, T_GAP))) < 1.0e-6
     assert abs(float(phase_regular.dG_mixed(upper, P_TEST, T_GAP))) < 1.0e-6
 
 
-@pytest.mark.parametrize("minimum", ["minimum1_mixed", "minimum2_mixed"])
-def test_a_failed_mixed_root_find_is_reported_with_its_conditions(phase_regular,
-                                                                  monkeypatch, minimum):
+def test_a_canyon_that_cannot_be_bracketed_drops_out_of_the_array(phase_regular,
+                                                                  monkeypatch):
     """
-    A root find that cannot bracket is re-raised as a ValueError naming P and T.
+    A derivative that keeps one sign across a canyon costs that canyon its entry.
 
-    The bracket is derived from the spinodal, so a failure means the assumed
-    canyon structure did not hold -- which is only actionable if the caller is
-    told the state it failed at. SciPy's own message says nothing about P or T,
-    so the wrapper is the only place that information can be attached, and it is
-    forced here by making the residual keep one sign across the bracket.
+    An absent stationary point is an ordinary state of a tilted phase, not a
+    failure, so the array simply comes back shorter -- here empty, since the
+    monkeypatched derivative keeps its sign across both canyons. Callers that
+    need two feet are the ones that must object; see
+    ``test_solver.test_a_gap_whose_mixing_curve_has_no_two_feet_is_reported``.
     """
+    assert not phase_regular.is_one_canyon(P_TEST, T_GAP)
     monkeypatch.setattr(type(phase_regular), "dG_mixed",
                         lambda self, X, P, T: 1.0)
-    with pytest.raises(ValueError, match=f"P={P_TEST}, T={T_GAP}"):
-        getattr(phase_regular, minimum)(P_TEST, T_GAP)
+    assert len(phase_regular.minima_mixed(P_TEST, T_GAP)) == 0
 
 
 # ---------------------------------------------------------------------------

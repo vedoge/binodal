@@ -38,7 +38,7 @@ from model.solvers.tangent_list import tangent_list
 from model.thermo.component import endmember
 from model.thermo.eos.van_der_waals import VanDerWaals
 from model.thermo.heat_capacity.haas_fisher import HaasFisher
-from model.thermo.phase import binary_phase
+from model.thermo.phase import binary_phase, phase
 from model.thermo.system import binary_system
 from tests.conftest import P0, T0
 
@@ -84,24 +84,22 @@ def liquid(vdw_a: VanDerWaals, cp_a: HaasFisher) -> binary_phase:
 
 
 @pytest.fixture
-def eutectic(solid: binary_phase, liquid: binary_phase) -> binary_system:
+def eutectic(solid: phase, liquid: phase) -> binary_system:
     """The two-phase system whose hull has five segments."""
     return binary_system(solid, liquid)
 
 
 @pytest.fixture
-def solid_solid_tangent(solid: binary_phase) -> common_tangent:
+def solid_solid_tangent(solid: phase) -> common_tangent:
     """The solid's miscibility-gap tangent -- valid, and metastable against the liquid."""
-    tangent = common_tangent(solid, solid,
-                             solid.min_1(P_TEST, T_TEST),
-                             solid.min_2(P_TEST, T_TEST),
-                             0.5, P_TEST, T_TEST)
+    x1, x2 = solid.minima(P_TEST, T_TEST)
+    tangent = common_tangent(solid, solid, x1, x2, 0.5, P_TEST, T_TEST)
     assert tangent.valid, "fixture must produce a valid common tangent"
     return tangent
 
 
 @pytest.fixture
-def eutectic_tangents(solid: binary_phase, liquid: binary_phase,
+def eutectic_tangents(solid: phase, liquid: phase,
                       solid_solid_tangent: common_tangent) -> tangent_list:
     """
     Every common tangent of the eutectic system: the two solid-liquid tangents
@@ -343,7 +341,7 @@ class fake_tangent:
     for them is part of the specification, so it is tested directly.
     """
 
-    def __init__(self, ph1: binary_phase, x1: float, slope: float, mu_2: float):
+    def __init__(self, ph1: phase, x1: float, slope: float, mu_2: float):
         self.ph1 = ph1
         self.x1 = x1
         self.valid = True

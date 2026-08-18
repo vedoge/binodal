@@ -1,9 +1,11 @@
 """
-The two abstract interfaces every model plugs into: ``eos`` and ``Cp``.
+The abstract interfaces every model plugs into: ``eos``, ``Cp`` and ``phase``.
 
 The project's central design claim is that downstream algorithms depend only on
 these interfaces -- a common tangent construction is not supposed to know
-whether it is standing on van der Waals or Birch-Murnaghan. That claim is only
+whether it is standing on van der Waals or Birch-Murnaghan, nor whether the
+Gibbs energy under it comes from a regular solution or a one-fluid mixing rule.
+That claim is only
 worth anything if the interfaces are actually enforced, which is what this
 module tests: an incomplete implementation must fail at construction, where the
 author can see it, and not at the first call from inside a solver.
@@ -28,9 +30,20 @@ from model.thermo.eos.virial import Virial
 from model.thermo.heat_capacity.berman_brown import BermanBrown
 from model.thermo.heat_capacity.haas_fisher import HaasFisher
 from model.thermo.heat_capacity.heat_capacity import Cp
+from model.thermo.phase.binary_phase import binary_phase
+from model.thermo.phase.phase import phase
 
 EOS_METHODS = ("V", "P", "Z", "PdVint", "VdPint")
 CP_METHODS = ("cp", "cp_int", "ent_int")
+# The concrete methods below are deliberately absent: each follows from the
+# abstract ones alone, so the base class implements it rather than demanding it,
+# and a new phase model inherits it for free.
+PHASE_METHODS = ("G", "V", "S", "Cp", "dG", "d2G", "dG_mixed", "mu1", "mu2",
+                 "inflection_point_1", "inflection_point_2", "is_one_canyon",
+                 "intersection_with", "minima", "minima_mixed",
+                 "__eq__", "__repr__")
+PHASE_CONCRETE_METHODS = ("parabolic_approxn_at", "min_range", "_min_in",
+                          "P_at_V", "T_at_S", "T_at_S_V", "F", "H", "U")
 
 EOS_FIXTURES = ("vdw_a", "bm3_a", "rk_a", "virial_a")
 
@@ -43,7 +56,7 @@ P_TEST = 1.0e5
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("base", [eos, Cp], ids=["eos", "Cp"])
+@pytest.mark.parametrize("base", [eos, Cp, phase], ids=["eos", "Cp", "phase"])
 def test_the_base_class_cannot_be_instantiated(base):
     """
     Neither base class can be constructed directly.
@@ -56,8 +69,10 @@ def test_the_base_class_cannot_be_instantiated(base):
         base()
 
 
-@pytest.mark.parametrize("base, methods", [(eos, EOS_METHODS), (Cp, CP_METHODS)],
-                         ids=["eos", "Cp"])
+@pytest.mark.parametrize("base, methods",
+                         [(eos, EOS_METHODS), (Cp, CP_METHODS),
+                          (phase, PHASE_METHODS)],
+                         ids=["eos", "Cp", "phase"])
 def test_every_interface_method_is_abstract(base, methods):
     """
     The full method set is marked abstract, so none of it can be skipped.
@@ -69,8 +84,10 @@ def test_every_interface_method_is_abstract(base, methods):
     assert base.__abstractmethods__ == frozenset(methods)
 
 
-@pytest.mark.parametrize("base, methods", [(eos, EOS_METHODS), (Cp, CP_METHODS)],
-                         ids=["eos", "Cp"])
+@pytest.mark.parametrize("base, methods",
+                         [(eos, EOS_METHODS), (Cp, CP_METHODS),
+                          (phase, PHASE_METHODS)],
+                         ids=["eos", "Cp", "phase"])
 def test_an_incomplete_implementation_is_rejected_at_construction(base, methods):
     """
     Leaving out any single method makes the subclass unconstructible.
@@ -87,8 +104,10 @@ def test_an_incomplete_implementation_is_rejected_at_construction(base, methods)
             incomplete()
 
 
-@pytest.mark.parametrize("base, methods", [(eos, EOS_METHODS), (Cp, CP_METHODS)],
-                         ids=["eos", "Cp"])
+@pytest.mark.parametrize("base, methods",
+                         [(eos, EOS_METHODS), (Cp, CP_METHODS),
+                          (phase, PHASE_METHODS)],
+                         ids=["eos", "Cp", "phase"])
 def test_a_complete_implementation_is_accepted(base, methods):
     """
     Implementing the whole interface is sufficient -- nothing else is required.
@@ -128,6 +147,37 @@ def test_every_heat_capacity_model_declares_the_interface(implementation):
     assert not implementation.__abstractmethods__
 
 
+@pytest.mark.parametrize("implementation", [binary_phase])
+def test_every_phase_model_declares_the_interface(implementation):
+    """Each phase model inherits ``phase`` explicitly and implements all of it.
+
+    The list is one entry long today. It is parametrised anyway because the
+    point of the base class is that the second entry -- a one-fluid model, say
+    -- joins by being added here and nowhere else.
+    """
+    assert issubclass(implementation, phase)
+    assert not implementation.__abstractmethods__
+
+
+@pytest.mark.parametrize("method", PHASE_CONCRETE_METHODS)
+def test_the_derived_geometry_is_not_reimplemented(method):
+    """
+    The derived quantities are inherited, not overridden.
+
+    ``parabolic_approxn_at``, ``min_range`` and the bracketed root ``_min_in``
+    they share are written in terms of G, dG and d2G -- ``_min_in`` against a
+    derivative handed to it, which is how one implementation serves both the
+    full and the mixing-only curve; the Legendre transforms F, H and U, and the
+    inversions they rest on,
+    are written in terms of G, V and S. A model that reimplemented any of them
+    would be free to disagree with its own Gibbs energy -- exactly the
+    duplicated thermodynamic identity the project forbids. A phase whose
+    enthalpy did not come from its own G is the failure this rules out.
+    """
+    assert method not in vars(binary_phase)
+    assert getattr(binary_phase, method) is getattr(phase, method)
+
+
 @pytest.mark.parametrize("implementation",
                          [VanDerWaals, BirchMurnaghan3rd, RedlichKwong, Virial])
 @pytest.mark.parametrize("method", EOS_METHODS)
@@ -155,6 +205,21 @@ def test_every_heat_capacity_model_keeps_the_interface_signature(implementation,
     assert actual == expected
 
 
+@pytest.mark.parametrize("implementation", [binary_phase])
+@pytest.mark.parametrize("method", PHASE_METHODS)
+def test_every_phase_model_keeps_the_interface_signature(implementation, method):
+    """
+    Each phase model takes its arguments in the order the base class declares.
+
+    Composition comes first and pressure before temperature throughout. A model
+    that swapped P and T would type-check and return a plausible wrong number
+    from every solver in the project.
+    """
+    expected = list(inspect.signature(getattr(phase, method)).parameters)
+    actual = list(inspect.signature(getattr(implementation, method)).parameters)
+    assert actual == expected
+
+
 @pytest.mark.parametrize("eos_name", EOS_FIXTURES)
 def test_any_eos_can_be_driven_through_the_interface_alone(request, eos_name):
     """
@@ -173,6 +238,95 @@ def test_any_eos_can_be_driven_through_the_interface_alone(request, eos_name):
     assert np.isfinite(float(model.Z(T_TEST, V)))
     assert np.isfinite(float(model.PdVint(T_TEST, V, 1.1 * V)))
     assert np.isfinite(float(model.VdPint(T_TEST, P_TEST, 2.0 * P_TEST)))
+
+
+def test_any_phase_can_be_driven_through_the_interface_alone(phase_symmetric,
+                                                             phase_ideal):
+    """
+    Every phase answers the whole interface without the caller knowing which it is.
+
+    Driven the way a solver drives it: locate the miscibility gap, descend into
+    both canyons, and require the answers to hang together -- the two minima
+    bracket the two spinodals, and the parabolic approximation reproduces G and
+    dG at the point it was taken about.
+
+    The symmetric phase is the one used because its two canyons both hold an
+    interior minimum. With offset endmembers the shallower canyon can bottom out
+    on an endpoint instead, which is a fact about that phase rather than about
+    the interface, and would leave half of this walk untestable.
+    """
+    model: phase = phase_symmetric
+
+    assert not model.is_one_canyon(P_TEST, T_TEST)
+    X_spinodal_1 = float(model.inflection_point_1(P_TEST, T_TEST))
+    X_spinodal_2 = float(model.inflection_point_2(P_TEST, T_TEST))
+    X_min = model.minima(P_TEST, T_TEST)
+    assert len(X_min) == 2, "a symmetric gapped phase has a minimum in each canyon"
+    X_min_1, X_min_2 = (float(X) for X in X_min)
+    assert 0.0 < X_min_1 < X_spinodal_1 < X_spinodal_2 < X_min_2 < 1.0
+
+    for X in (X_min_1, X_min_2):
+        assert np.isfinite(float(model.G(X, P_TEST, T_TEST)))
+        assert np.isfinite(float(model.V(X, P_TEST, T_TEST)))
+        assert np.isfinite(float(model.Cp(X, T_TEST)))
+        assert np.isfinite(float(model.mu1(X, P_TEST, T_TEST)))
+        assert np.isfinite(float(model.mu2(X, P_TEST, T_TEST)))
+        assert np.isfinite(float(model.dG_mixed(X, P_TEST, T_TEST)))
+        # A minimum of G is a stationary point of it, and lies in a convex well.
+        assert float(model.dG(X, P_TEST, T_TEST)) == pytest.approx(0.0, abs=1.0e-6)
+        assert float(model.d2G(X, P_TEST, T_TEST)) > 0.0
+
+    X_mixed = model.minima_mixed(P_TEST, T_TEST)
+    assert len(X_mixed) == 2
+    assert 0.0 < float(X_mixed[0]) < 0.5 < float(X_mixed[1]) < 1.0
+    assert float(model.min_range(P_TEST, T_TEST, 0.0, X_spinodal_1)) == pytest.approx(X_min_1)
+
+    X_ref = 0.5 * (X_min_1 + X_spinodal_1)
+    parabola = model.parabolic_approxn_at(X_ref, P_TEST, T_TEST)
+    assert float(parabola(X_ref)) == pytest.approx(float(model.G(X_ref, P_TEST, T_TEST)))
+    assert float(parabola.deriv()(X_ref)) == pytest.approx(
+        float(model.dG(X_ref, P_TEST, T_TEST)))
+
+    crossings = model.intersection_with(phase_ideal, P_TEST, T_TEST)
+    assert crossings is not None
+    assert all(0.0 <= X <= 1.0 for X in crossings)
+
+
+def test_a_gapless_phase_answers_the_interface_on_its_other_branch(phase_ideal):
+    """
+    The one-canyon half of the interface, which the gapped walk never reaches.
+
+    An ideal phase has no miscibility gap, so the spinodals are undefined and
+    a single canyon spans the axis. The contract is that this is reported --
+    ``None`` from the spinodals, and a length the caller can count from the
+    descents -- and not answered with a second minimum a solver would go on to
+    build a tie line from.
+    """
+    assert phase_ideal.is_one_canyon(P_TEST, T_TEST)
+    assert phase_ideal.inflection_point_1(P_TEST, T_TEST) is None
+    assert phase_ideal.inflection_point_2(P_TEST, T_TEST) is None
+    # The mixing curve carries no endmember tilt, so its one canyon always holds
+    # its minimum. The full curve is tilted and may instead bottom out on the
+    # endmember, in which case there is no interior stationary point to report.
+    assert len(phase_ideal.minima_mixed(P_TEST, T_TEST)) == 1
+    assert len(phase_ideal.minima(P_TEST, T_TEST)) <= 1
+
+
+def test_a_phase_refuses_to_intersect_a_formalism_it_cannot_read(phase_regular):
+    """
+    ``binary_phase.intersection_with`` rejects a phase of another formalism.
+
+    Its closed form is the regular-solution quadratic, and it reaches for an
+    interaction parameter the abstract interface does not promise. Meeting a
+    one-fluid phase it must say so, not raise ``AttributeError`` from inside a
+    solver -- or worse, read an attribute that happens to exist and mean
+    something else.
+    """
+    foreign = type("foreign_phase", (phase,),
+                   {name: (lambda self, *args, **kwargs: 0.0)
+                    for name in PHASE_METHODS})()
+    with pytest.raises(TypeError, match="binary_phase"):
+        phase_regular.intersection_with(foreign, P_TEST, T_TEST)
 
 
 @pytest.mark.parametrize("cp_name", ["cp_a", "cp_b", "cp_constant"])
