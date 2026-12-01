@@ -151,9 +151,29 @@ def test_equal_components_make_equal_phases(shared_models):
     """
     from model.thermo.phase import binary_phase
 
+    from tests.conftest import constant_excess
+
     eos_model, cp_model = shared_models
     first = endmember(eos_model, cp_model, REFERENCE.copy())
     second = endmember(eos_model, cp_model, REFERENCE.copy())
     assert first == second
-    assert binary_phase(first, first, 12000.0) == binary_phase(
-        second, second, 12000.0)
+    assert binary_phase(first, first, constant_excess(12000.0)) == binary_phase(
+        second, second, constant_excess(12000.0))
+
+
+@pytest.mark.parametrize("field", sorted(FIELDS))
+@pytest.mark.parametrize("relative_shift", [0.0, 1.0e-9, 5.0e-6, 2.0e-5, 1.0e-3])
+def test_reference_state_tolerance_is_numpys_default(shared_models, field, relative_shift):
+    """
+    The reference-state comparison moved off ``np.isclose`` for speed but keeps
+    its default tolerances. Every field must be judged equal or unequal exactly
+    as ``np.isclose`` would judge it, on both sides of the 1e-5 relative bound.
+    """
+    eos_model, cp_model = shared_models
+    shifted = REFERENCE.copy()
+    index = FIELDS[field]
+    shifted[index] *= 1.0 + relative_shift
+    first = endmember(eos_model, cp_model, REFERENCE.copy())
+    second = endmember(eos_model, cp_model, shifted)
+    expected = bool(np.isclose(REFERENCE[index], shifted[index]))
+    assert (first == second) == expected

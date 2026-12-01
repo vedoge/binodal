@@ -27,11 +27,10 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from scipy.constants import R
 
 from config import TOLERANCE, _EPS_CLAMP
 from model.thermo.phase import binary_phase
-from tests.conftest import W_REGULAR, rel_err
+from tests.conftest import W_REGULAR, constant_excess, rel_err
 
 P_TEST = 1.0e5
 T_GAP = 400.0     # W_REGULAR > 2RT: the regular phase has two canyons here
@@ -85,67 +84,63 @@ def test_G_is_continuous_into_the_endmember_limit(phase_regular, X_end, approach
 
 def test_mu1_diverges_where_component_1_is_absent(phase_regular):
     """
-    mu_1 is -inf at X = 1, the composition at which ``ln(1 - X)`` in the
-    conjugate term diverges.
+    mu_1 is -inf at X = 0, the composition at which ``ln(X)`` in its own
+    conjugate term diverges and component 1 is the vanishing one.
 
     A finite value here would give a common tangent a spurious endpoint anchor:
     the solve clamps into (0, 1) precisely because these potentials are unbounded.
     """
-    assert float(phase_regular.mu1(1.0, P_TEST, T_GAP)) == -np.inf
+    assert float(phase_regular.mu1(0.0, P_TEST, T_GAP)) == -np.inf
 
 
-def test_mu1_at_zero_is_the_pure_component_potential_plus_excess(phase_regular):
+def test_mu1_at_one_is_the_pure_component_potential(phase_regular):
     """
-    At X = 0 component 1 is the dilute one, and ``mu1`` returns the pure
-    component-1 potential -- the excess term W(1-X)^2 is *not* added.
+    At X = 1 the phase is pure component 1, so ``mu1`` is that component's
+    standard-state potential exactly.
 
-    Recorded here as the implementation's stated convention rather than
-    endorsed: the regular-solution partial molar potential of the dilute species
-    carries a finite excess contribution W at infinite dilution, so this
-    endpoint does not join up with the interior formula (see the companion
-    test below). It is pinned so a future change to the convention is visible.
+    Nothing is dropped to get there: both ``RT*ln(X)`` and the excess term
+    ``W(1-X)^2`` vanish at X = 1 on their own, so the endpoint is the interior
+    formula's limit rather than a separate convention.
     """
-    assert (float(phase_regular.mu1(0.0, P_TEST, T_GAP))
+    assert (float(phase_regular.mu1(1.0, P_TEST, T_GAP))
             == float(phase_regular.component1.mu(P_TEST, T_GAP)))
 
 
-def test_mu1_endpoint_at_zero_omits_the_excess_term_the_interior_carries(phase_regular):
+def test_mu1_endpoint_at_one_joins_the_interior_formula(phase_regular):
     """
-    The X = 0 shortcut differs from the interior formula's limit by W.
+    The X = 1 shortcut and the interior branch agree in the limit, excess term
+    and all.
 
-    The interior branch is mu1 + RT*ln(X) + W(1-X)^2, whose non-divergent part
-    tends to mu1 + W as X goes to zero, while the shortcut returns mu1. The
-    gap is exactly the interaction parameter, so it vanishes for an ideal
-    solution and is 12 kJ/mol for the regular one.
+    The interior branch is mu1 + RT*ln(X) + W(1-X)^2. Approaching X = 1 both
+    added terms go to zero, so the shortcut has nothing to omit and the join is
+    continuous even for the regular solution, where W is 12 kJ/mol. This is the
+    check that the endpoint is a limit and not a convention laid on top of one:
+    an endpoint that dropped a term while the interior kept it would show up
+    here as a gap of exactly W.
     """
-    interior = 1.0e-12
-    with_log = float(phase_regular.mu1(interior, P_TEST, T_GAP))
-    without_log = with_log - R * T_GAP * np.log(interior)
-    shortcut = float(phase_regular.mu1(0.0, P_TEST, T_GAP))
-    assert rel_err(without_log - shortcut, W_REGULAR) < 1.0e-6
+    interior = 1.0 - 1.0e-12
+    assert rel_err(float(phase_regular.mu1(interior, P_TEST, T_GAP)),
+                   float(phase_regular.mu1(1.0, P_TEST, T_GAP))) < 1.0e-9
 
 
-def test_mu1_endpoint_at_zero_is_continuous_for_an_ideal_solution(phase_ideal):
+def test_mu1_endpoint_at_one_joins_the_interior_formula_when_ideal(phase_ideal):
     """
-    With W = 0 the discrepancy above disappears and the endpoint joins the
-    interior limit, confirming the gap is the excess term and not a sign error
-    in the ideal part.
+    With W = 0 the same join holds with no excess term in play at all, which
+    separates the continuity of the ideal part from that of the excess part.
     """
-    interior = 1.0e-12
-    with_log = float(phase_ideal.mu1(interior, P_TEST, T_GAP))
-    without_log = with_log - R * T_GAP * np.log(interior)
-    assert rel_err(without_log, float(
-        phase_ideal.mu1(0.0, P_TEST, T_GAP))) < 1.0e-9
+    interior = 1.0 - 1.0e-12
+    assert rel_err(float(phase_ideal.mu1(interior, P_TEST, T_GAP)),
+                   float(phase_ideal.mu1(1.0, P_TEST, T_GAP))) < 1.0e-9
 
 
 def test_mu2_diverges_where_component_2_is_absent(phase_regular):
-    """mu_2 is -inf at X = 0, the mirror image of mu_1 at X = 1."""
-    assert float(phase_regular.mu2(0.0, P_TEST, T_GAP)) == -np.inf
+    """mu_2 is -inf at X = 1, the mirror image of mu_1 at X = 0."""
+    assert float(phase_regular.mu2(1.0, P_TEST, T_GAP)) == -np.inf
 
 
-def test_mu2_at_one_is_the_pure_component_potential(phase_regular):
-    """At X = 1 component 2 is the dilute one and ``mu2`` returns its pure potential."""
-    assert (float(phase_regular.mu2(1.0, P_TEST, T_GAP))
+def test_mu2_at_zero_is_the_pure_component_potential(phase_regular):
+    """At X = 0 the phase is pure component 2 and ``mu2`` is its pure potential."""
+    assert (float(phase_regular.mu2(0.0, P_TEST, T_GAP))
             == float(phase_regular.component2.mu(P_TEST, T_GAP)))
 
 
@@ -246,7 +241,7 @@ def test_identical_phases_have_no_isolated_intersections(phase_regular):
     there are no isolated crossings to report.
     """
     twin = binary_phase(phase_regular.component1,
-                        phase_regular.component2, W_REGULAR)
+                        phase_regular.component2, constant_excess(W_REGULAR))
     roots = phase_regular.intersection_with(twin, P_TEST, T_GAP)
     assert len(roots) == 0
 
@@ -433,7 +428,7 @@ def test_one_canyon_means_no_miscibility_gap(phase_regular):
     ``is_one_canyon`` is True exactly when the Gibbs curve has a single minimum,
     which for a regular solution is W <= 2RT.
 
-    ``solver._self_tangent`` uses this to decide whether to look for a
+    ``solver.build_tangents`` uses this to decide whether to look for a
     miscibility-gap tangent, so an inverted answer here makes the scan skip
     every phase that has a gap -- which is what it used to do.
     """
@@ -483,8 +478,8 @@ def test_separately_built_identical_phases_are_equal(comp_a, comp_b):
     ``tangent_list.between`` looks tangents up with ``==``, and a tangent built
     from one construction of a phase must be found by another.
     """
-    assert binary_phase(comp_a, comp_b, W_REGULAR) == binary_phase(
-        comp_a, comp_b, W_REGULAR)
+    assert binary_phase(comp_a, comp_b, constant_excess(W_REGULAR)) == binary_phase(
+        comp_a, comp_b, constant_excess(W_REGULAR))
 
 
 def test_equality_is_symmetric(comp_a, comp_b):
@@ -494,21 +489,21 @@ def test_equality_is_symmetric(comp_a, comp_b):
     ``between`` attribute a tangent to a phase it does not connect, depending
     only on which argument came first.
     """
-    first = binary_phase(comp_a, comp_b, W_REGULAR)
-    second = binary_phase(comp_a, comp_b, W_REGULAR + 0.5 * TOLERANCE)
+    first = binary_phase(comp_a, comp_b, constant_excess(W_REGULAR))
+    second = binary_phase(comp_a, comp_b, constant_excess(W_REGULAR + 0.5 * TOLERANCE))
     assert (first == second) == (second == first)
 
 
 def test_interaction_parameters_within_tolerance_are_the_same_phase(comp_a, comp_b):
     """A difference below TOLERANCE is numerical noise, not a different phase."""
-    assert binary_phase(comp_a, comp_b, W_REGULAR) == binary_phase(
-        comp_a, comp_b, W_REGULAR + 0.5 * TOLERANCE)
+    assert binary_phase(comp_a, comp_b, constant_excess(W_REGULAR)) == binary_phase(
+        comp_a, comp_b, constant_excess(W_REGULAR + 0.5 * TOLERANCE))
 
 
 def test_a_different_interaction_parameter_is_a_different_phase(comp_a, comp_b):
     """A materially different W is a different solution model."""
-    assert binary_phase(comp_a, comp_b, W_REGULAR) != binary_phase(
-        comp_a, comp_b, 2.0 * W_REGULAR)
+    assert binary_phase(comp_a, comp_b, constant_excess(W_REGULAR)) != binary_phase(
+        comp_a, comp_b, constant_excess(2.0 * W_REGULAR))
 
 
 def test_swapped_endmembers_are_a_different_phase(comp_a, comp_b):
@@ -516,8 +511,8 @@ def test_swapped_endmembers_are_a_different_phase(comp_a, comp_b):
     Component order is part of a phase's identity: it fixes which end of the
     composition axis is which, so swapping the endmembers mirrors every curve.
     """
-    assert binary_phase(comp_a, comp_b, W_REGULAR) != binary_phase(
-        comp_b, comp_a, W_REGULAR)
+    assert binary_phase(comp_a, comp_b, constant_excess(W_REGULAR)) != binary_phase(
+        comp_b, comp_a, constant_excess(W_REGULAR))
 
 
 def test_comparison_against_a_non_phase_defers_to_python(phase_regular):

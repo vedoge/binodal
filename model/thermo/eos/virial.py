@@ -4,9 +4,11 @@ import sys
 from typing import Any
 
 import numpy as np
-from numpy.typing import ArrayLike
+from numpy.typing import ArrayLike, NDArray
 from scipy.constants import R
 
+from model.thermo.eos.cubic import (real_cubic_roots_scalar, roots_above,
+                                    roots_array)
 from model.thermo.eos.eos import eos
 
 from config import _IMAG_TOL
@@ -60,31 +62,51 @@ class Virial(eos):
             raise ValueError(f"Molar volume must be positive; got V={V}")
         return R * T / V * (1.0 + self.B / V + self.C / V**2)
 
-    def V(self, P: num, T: num) -> ArrayLike:
-        """Compute molar volume from pressure and temperature.
+    def _volume_roots_scalar(self, P: num, T: num) -> tuple[int, float, float, float]:
+        """Find every physically real molar volume at (P, T), as scalars.
 
-        Solves the cubic form by clearing V³. Returns the largest real positive
-        root (vapor/supercritical branch). Use only where Z remains close to 1.
+        Solves the cubic form by clearing V³, in closed form
+        (:func:`~model.thermo.eos.cubic.real_cubic_roots_scalar`), rather than
+        falling back on the base class's generic scan. Overriding the scalar
+        form rather than :meth:`~model.thermo.eos.eos.eos.volume_roots` keeps
+        the route to the one volume :meth:`~model.thermo.eos.eos.eos.V`
+        returns free of array allocation; :meth:`volume_roots` is then derived
+        from this. Use only where Z remains close to 1.
 
         :param P: Pressure in Pa.
         :type P: num
         :param T: Temperature in K.
         :type T: num
-        :return: Molar volume in m³/mol.
-        :rtype: ArrayLike
+        :return: ``(n, V_lo, V_mid, V_hi)`` over the positive roots; see
+            :meth:`~model.thermo.eos.eos.eos._volume_roots_scalar`.
+        :rtype: tuple[int, float, float, float]
         :raises ValueError: If P ≤ 0 or no physically valid root exists.
         """
         if P <= 0:
             raise ValueError(f"Pressure must be positive; got P={P}")
         RT = R * T
-        coeffs = [1.0, -RT / P, -RT * self.B / P, -RT * self.C / P]
-        roots = np.roots(coeffs)
-        valid = roots[(np.abs(roots.imag) < _IMAG_TOL) & (
-            roots.real > 0.0)].real
-        if valid.size == 0:
+        n, r0, r1, r2 = real_cubic_roots_scalar(
+            -RT / P, -RT * self.B / P, -RT * self.C / P, _IMAG_TOL)
+        found = roots_above(n, r0, r1, r2, 0.0)
+        if found[0] == 0:
             raise ValueError(
                 f"No physically valid volume root found at P={P}, T={T}")
-        return np.max(valid)
+        return found
+
+    def volume_roots(self, P: num, T: num) -> NDArray[num]:
+        """Find every physically real molar volume at (P, T).
+
+        The array shape of :meth:`_volume_roots_scalar`, which does the work.
+
+        :param P: Pressure in Pa.
+        :type P: num
+        :param T: Temperature in K.
+        :type T: num
+        :return: Every real, positive molar volume, ascending, in m³/mol.
+        :rtype: NDArray[num]
+        :raises ValueError: If P ≤ 0 or no physically valid root exists.
+        """
+        return roots_array(*self._volume_roots_scalar(P, T))
 
     def Z(self, T: num, V: num) -> ArrayLike:
         """Compute compressibility factor Z = PV/(RT).

@@ -7,8 +7,8 @@ greedy gift-wrapping walk (:func:`find_stability`), a port of ``Sequence.java``
 from the BinaryApplet code.
 
 The walk depends only on the abstract phase/tangent interfaces -- ``G`` and
-``intersection_with`` on the phase side, ``slope`` and ``mu_2`` on the tangent
-side -- so it is indifferent to the equation of state or solution model
+``intersection_with`` on the phase side, ``slope``, ``mu_2`` and the feet on the
+tangent side -- so it is indifferent to the equation of state or solution model
 underneath.
 """
 
@@ -340,8 +340,9 @@ def _next_stable_tangent(tangents: tangent_list, ph: phase,
 
     Ties in slope are broken on ``mu_2``, the intercept of the tangent line at
     X = 0: two parallel tangents leaving the same phase are ordered by which line
-    sits lower, and the lower one is the one on the hull. Ties are resolved
-    within TOLERANCE rather than exactly, so that two tangents that are
+    sits lower, and the lower one is the one on the hull. Tangents tied on both
+    are collinear, and the one reaching the larger ``x2`` is selected. Ties are
+    resolved within TOLERANCE rather than exactly, so that two tangents that are
     degenerate up to solver noise are not ordered by that noise.
 
     :param tangents: Candidate common tangents.
@@ -370,12 +371,19 @@ def _next_stable_tangent(tangents: tangent_list, ph: phase,
 def _wraps_tighter(candidate: common_tangent, best: common_tangent) -> bool:
     """Test whether a tangent supersedes the best one found so far.
 
+    Next to a three-phase reaction, the tangents from one phase to the other two
+    lie on one line to within TOLERANCE. Taking the farther foot keeps the walk
+    from stopping on the middle phase: when that phase is just off the hull, its
+    onward tangent starts behind the walk, and the walk would otherwise skip to
+    a tangent far above the true hull.
+
     :param candidate: Tangent under consideration.
     :type candidate: common_tangent
     :param best: Best tangent found so far in the scan.
     :type best: common_tangent
-    :return: True if the candidate descends more steeply, or descends equally
-        steeply along a strictly lower line.
+    :return: True if the candidate descends more steeply, descends equally
+        steeply along a strictly lower line, or is collinear with ``best`` and
+        reaches farther along the composition axis.
     :rtype: bool
     """
     difference = candidate.slope() - best.slope()
@@ -383,7 +391,12 @@ def _wraps_tighter(candidate: common_tangent, best: common_tangent) -> bool:
         return True
     if difference > TOLERANCE:
         return False
-    return bool(candidate.mu_2() < best.mu_2() - TOLERANCE)
+    difference = candidate.mu_2() - best.mu_2()
+    if difference < -TOLERANCE:
+        return True
+    if difference > TOLERANCE:
+        return False
+    return bool(candidate.x2 > best.x2)
 
 
 def _tie_break_X(ph1: phase, ph2: phase,

@@ -29,7 +29,11 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from scipy.optimize import brentq
+
 from config import TOLERANCE
+from model.examples import EXAMPLES
+from model.solvers import build_tangents, sweep_isobaric_section
 from model.solvers.common_tangent import common_tangent
 from model.solvers.stable_sequence import (find_stability, first_stable_phase,
                                            segment, stable_sequence,
@@ -40,7 +44,8 @@ from model.thermo.eos.van_der_waals import VanDerWaals
 from model.thermo.heat_capacity.haas_fisher import HaasFisher
 from model.thermo.phase import binary_phase, phase
 from model.thermo.system import binary_system
-from tests.conftest import P0, T0
+from tests.conftest import solved_tangent
+from tests.conftest import P0, T0, constant_excess
 
 P_TEST = 1.0e5
 T_TEST = 400.0
@@ -67,7 +72,7 @@ def solid(vdw_a: VanDerWaals, cp_a: HaasFisher) -> binary_phase:
     in the middle.
     """
     component = shifted(vdw_a, cp_a, 0.0)
-    return binary_phase(component, component, W_GAP)
+    return binary_phase(component, component, constant_excess(W_GAP, P0))
 
 
 @pytest.fixture
@@ -80,7 +85,7 @@ def liquid(vdw_a: VanDerWaals, cp_a: HaasFisher) -> binary_phase:
     line and takes the middle of the diagram.
     """
     component = shifted(vdw_a, cp_a, DH_MELT)
-    return binary_phase(component, component, 0.0)
+    return binary_phase(component, component, constant_excess(0.0, P0))
 
 
 @pytest.fixture
@@ -93,7 +98,7 @@ def eutectic(solid: phase, liquid: phase) -> binary_system:
 def solid_solid_tangent(solid: phase) -> common_tangent:
     """The solid's miscibility-gap tangent -- valid, and metastable against the liquid."""
     x1, x2 = solid.minima(P_TEST, T_TEST)
-    tangent = common_tangent(solid, solid, x1, x2, 0.5, P_TEST, T_TEST)
+    tangent = solved_tangent(solid, solid, x1, x2, P_TEST, T_TEST)
     assert tangent.valid, "fixture must produce a valid common tangent"
     return tangent
 
@@ -105,8 +110,8 @@ def eutectic_tangents(solid: phase, liquid: phase,
     Every common tangent of the eutectic system: the two solid-liquid tangents
     that make up the hull, plus the metastable solid-solid one.
     """
-    left = common_tangent(solid, liquid, 0.02, 0.3, 0.2, P_TEST, T_TEST)
-    right = common_tangent(liquid, solid, 0.6, 0.95, 0.8, P_TEST, T_TEST)
+    left = solved_tangent(solid, liquid, 0.02, 0.3, P_TEST, T_TEST)
+    right = solved_tangent(liquid, solid, 0.6, 0.95, P_TEST, T_TEST)
     assert left.valid and right.valid, "fixture must produce valid common tangents"
     return tangent_list([solid_solid_tangent, left, right])
 
@@ -118,9 +123,9 @@ def eutectic_tangents(solid: phase, liquid: phase,
 
 def test_first_stable_phase_is_the_lowest_at_the_edge(vdw_a, cp_a):
     """With no tie the edge decides on its own: lowest G(0) opens the sequence."""
-    high = binary_phase(shifted(vdw_a, cp_a, 0.0), shifted(vdw_a, cp_a, 0.0), 0.0)
+    high = binary_phase(shifted(vdw_a, cp_a, 0.0), shifted(vdw_a, cp_a, 0.0), constant_excess(0.0, P0))
     low = binary_phase(shifted(vdw_a, cp_a, 0.0),
-                       shifted(vdw_a, cp_a, -5.0e3), 0.0)
+                       shifted(vdw_a, cp_a, -5.0e3), constant_excess(0.0, P0))
     assert low.G(0.0, P_TEST, T_TEST) < high.G(0.0, P_TEST, T_TEST)
     for system in (binary_system(high, low), binary_system(low, high)):
         assert first_stable_phase(system, P_TEST, T_TEST) is low
@@ -160,8 +165,8 @@ def test_tie_at_the_edge_is_broken_halfway_to_the_intersection(vdw_a, cp_a):
     assertion immediately below.
     """
     base = shifted(vdw_a, cp_a, 0.0)
-    ideal = binary_phase(shifted(vdw_a, cp_a, 6.0e3), base, 0.0)
-    regular = binary_phase(base, base, 12.0e3)
+    ideal = binary_phase(shifted(vdw_a, cp_a, 6.0e3), base, constant_excess(0.0, P0))
+    regular = binary_phase(base, base, constant_excess(12.0e3, P0))
 
     assert (ideal.G(0.0, P_TEST, T_TEST) == regular.G(0.0, P_TEST, T_TEST))
     assert ideal.intersection_with(regular, P_TEST, T_TEST) == pytest.approx(
@@ -281,8 +286,8 @@ def test_an_invalid_tangent_is_never_wrapped_onto(vdw_a, cp_a, liquid):
     and its infinite slope would look like no descent at all.
     """
     unreachable = binary_phase(shifted(vdw_a, cp_a, 5.0e4),
-                               shifted(vdw_a, cp_a, 5.0e4), 0.0)
-    nowhere = common_tangent(liquid, unreachable, 0.2, 0.8, 0.5, P_TEST, T_TEST)
+                               shifted(vdw_a, cp_a, 5.0e4), constant_excess(0.0, P0))
+    nowhere = solved_tangent(liquid, unreachable, 0.2, 0.8, P_TEST, T_TEST)
     assert not nowhere.valid, "fixture must produce a tangent that does not exist"
 
     sequence = find_stability(binary_system(liquid, unreachable),
@@ -310,7 +315,7 @@ def test_duplicate_tangents_resolve_to_the_first(eutectic, solid, liquid,
     the first, so the answer does not depend on how a duplicate got into the list.
     """
     def solved() -> common_tangent:
-        return common_tangent(solid, liquid, 0.02, 0.3, 0.2, P_TEST, T_TEST)
+        return solved_tangent(solid, liquid, 0.02, 0.3, P_TEST, T_TEST)
 
     first, second = solved(), solved()
     assert first.slope() == pytest.approx(second.slope())
@@ -341,9 +346,11 @@ class fake_tangent:
     for them is part of the specification, so it is tested directly.
     """
 
-    def __init__(self, ph1: phase, x1: float, slope: float, mu_2: float):
+    def __init__(self, ph1: phase, x1: float, slope: float, mu_2: float,
+                 x2: float = 1.0):
         self.ph1 = ph1
         self.x1 = x1
+        self.x2 = x2
         self.valid = True
         self._slope = slope
         self._mu_2 = mu_2
@@ -372,6 +379,19 @@ def test_equal_slopes_are_broken_by_the_lower_line(liquid):
     low = fake_tangent(liquid, 0.2, -100.0, -2.0e3)
     assert _next_stable_tangent([high, low], liquid, 0.0) is low
     assert _next_stable_tangent([low, high], liquid, 0.0) is low
+
+
+def test_collinear_tangents_are_broken_by_the_farther_foot(liquid):
+    """
+    Tangents on one line within tolerance are collinear hull edges. The walk must
+    take the one reaching farthest, whatever their order in the list; stopping at
+    the nearer foot can strand it on a phase that is not on the hull.
+    """
+    near = fake_tangent(liquid, 0.3, -100.0, -1.0e3, x2=0.5)
+    far = fake_tangent(liquid, 0.3, -100.0 - 0.5 * TOLERANCE,
+                       -1.0e3 + 0.5 * TOLERANCE, x2=0.7)
+    assert _next_stable_tangent([near, far], liquid, 0.0) is far
+    assert _next_stable_tangent([far, near], liquid, 0.0) is far
 
 
 def test_a_tangent_behind_the_walk_is_not_selected(liquid):
@@ -448,6 +468,89 @@ def test_at_rejects_an_empty_sequence():
     """An empty sequence has nothing stable in it to report."""
     with pytest.raises(ValueError):
         stable_sequence(P_TEST, T_TEST).at(0.5)
+
+
+# ---------------------------------------------------------------------------
+# Regression: three-phase reactions inside the slope tolerance
+# ---------------------------------------------------------------------------
+
+P_REACTION = 1.00005e9
+"""The worked examples' default section pressure, in Pa."""
+
+REACTIONS = (
+    (8, 745.52, ("A", "B", "C")),
+    (9, 756.416, ("A", "C", "D")),
+    (9, 1321.628, ("A", "B", "C")),
+    (10, 1539.548, ("Forsterite", "Enstatite", "Liquid")),
+)
+"""Reactions whose alpha-beta tangent precedes alpha-gamma in the tangent list."""
+
+
+def hull_excess(sys: binary_system, tangents: tangent_list,
+                sequence: stable_sequence) -> float:
+    """
+    How far any phase lies below a sequence's hull, in J/mol.
+
+    Line compounds are narrow, so every tangent foot is checked as well as a
+    composition grid.
+    """
+    P, T = sequence.P, sequence.T
+    points = [(ph, float(X)) for ph in sys for X in np.linspace(0.0025, 0.9975, 200)]
+    for tangent in tangents:
+        points += [(tangent.ph1, float(tangent.x1)), (tangent.ph2, float(tangent.x2))]
+
+    def hull(X: float) -> float:
+        stable = sequence.at(X)
+        if isinstance(stable, phase):
+            return float(stable.G(X, P, T))
+        return float(stable.value_at(X))
+
+    return max(hull(X) - float(ph.G(X, P, T))
+               for ph, X in points if 0.0 < X < 1.0)
+
+
+@pytest.mark.parametrize("offset", (-0.5, 0.5))
+@pytest.mark.parametrize("number, T_near, names", REACTIONS)
+def test_the_hull_survives_a_reaction_inside_the_slope_tolerance(
+        number, T_near, names, offset):
+    """
+    Either side of a reaction, alpha-beta and alpha-gamma differ in slope by less
+    than TOLERANCE. Treating them as tied must not send the walk onto beta and on
+    past gamma, which would leave a stable phase far below the reported hull.
+    """
+    sys = EXAMPLES[number].build()
+    section = sweep_isobaric_section(sys, P_REACTION, (T_near - 1.0, T_near + 1.0), 3)
+    reaction = next(r for r in section.three_phase_lines()
+                    if tuple(sys[i].name for i in r.phases) == names)
+    alpha, beta, gamma = (sys[i] for i in reaction.phases)
+
+    def tangent_from_alpha(tangents: tangent_list, other: phase,
+                           X_other: float) -> common_tangent:
+        return min((t for t in tangents if t.ph1 is alpha and t.ph2 is other),
+                   key=lambda t: abs(t.x1 - reaction.X[0]) + abs(t.x2 - X_other))
+
+    def slope_gap(T: float) -> float:
+        tangents = build_tangents(sys, P_REACTION, T)
+        return float(tangent_from_alpha(tangents, gamma, reaction.X[2]).slope()
+                     - tangent_from_alpha(tangents, beta, reaction.X[1]).slope())
+
+    T_star = brentq(slope_gap, T_near - 0.5, T_near + 0.5, xtol=1.0e-10)
+    rate = (slope_gap(T_star + 1.0e-3) - slope_gap(T_star - 1.0e-3)) / 2.0e-3
+    T = T_star + offset * TOLERANCE / abs(rate)
+
+    tangents = build_tangents(sys, P_REACTION, T)
+    sequence = find_stability(sys, tangents, P_REACTION, T)
+    assert hull_excess(sys, tangents, sequence) <= TOLERANCE
+
+
+def test_liquid_stays_on_the_hull_just_above_the_example_10_peritectic():
+    """The state point at which the walk once skipped Liquid altogether."""
+    sys = EXAMPLES[10].build()
+    P, T = 1.0e9, 1539.5361328125
+    tangents = build_tangents(sys, P, T)
+    sequence = find_stability(sys, tangents, P, T)
+    assert "Liquid" in [ph.name for ph in sequence.phases()]
+    assert hull_excess(sys, tangents, sequence) <= TOLERANCE
 
 
 def test_bounds_run_from_one_segment_to_the_next(eutectic, eutectic_tangents):

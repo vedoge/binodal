@@ -38,6 +38,39 @@ class tangent_list(UserList):
                 "Can only append common_tangent objects to tangent_list.")
         super().append(tangent)
 
+    def add_unique(self, tangent: common_tangent) -> bool:
+        """Append a tangent only if it is valid and not already held.
+
+        The seeded solve is run several times per phase pair from different
+        starting points, and distinct seeds routinely converge onto the same
+        root -- so the raw catch contains duplicates that carry no extra
+        geometry. Two tangents count as one when
+        :meth:`common_tangent.same_as` says so: same phases, same pair of
+        compositions to within ``_X_TOL``.
+
+        A tangent whose solve did not converge is dropped rather than stored.
+        Nothing downstream consumes an invalid tangent -- the hull walk and the
+        coincidence test both skip them -- and keeping them would defeat the
+        de-duplication anyway, since ``same_as`` reports any two degenerate
+        tangents as the same one.
+
+        :param tangent: Tangent to consider adding.
+        :type tangent: common_tangent
+        :return: True if the tangent was added, False if it was invalid or a
+                 duplicate of one already held.
+        :rtype: bool
+        :raises TypeError: If ``tangent`` is not a common_tangent object.
+        """
+        if not isinstance(tangent, common_tangent):
+            raise TypeError(
+                "Can only append common_tangent objects to tangent_list.")
+        if not tangent.valid:
+            return False
+        if any(tangent.same_as(held) for held in self.data):
+            return False
+        super().append(tangent)
+        return True
+
     @overload
     def __getitem__(self, index: int) -> common_tangent: ...
     @overload

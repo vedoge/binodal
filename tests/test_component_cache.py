@@ -265,3 +265,34 @@ def test_an_array_call_leaves_an_existing_cache_entry_untouched(cp_a):
 
     assert float(comp.mu(2.0e6, 800.0)) == scalar
     assert float(array_result[1]) == pytest.approx(scalar, rel=1.0e-12)
+
+
+# ---------------------------------------------------------------------------
+# The scalar comparison is np.isclose
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("a, b", [
+    (1.0e6, 1.0e6),
+    (1.0e6, 1.0e6 * (1.0 + 1.0e-13)),
+    (1.0e6 * (1.0 + 1.0e-13), 1.0e6),
+    (1.0e6, 1.0e6 * (1.0 + 1.0e-9)),
+    (0.0, 5.0e-7),
+    (0.0, 2.0e-6),
+    (-3.0, 3.0),
+    (np.inf, np.inf),
+    (np.inf, -np.inf),
+    (np.inf, 1.0e6),
+    (1.0e6, np.inf),
+    (np.nan, np.nan),
+    (np.nan, 1.0),
+])
+def test_scalar_isclose_agrees_with_numpy(a, b):
+    """
+    The cache check was moved off ``np.isclose`` for speed. It must hit and miss
+    in exactly the states ``np.isclose`` did, including the asymmetric relative
+    term and the handling of infinities and NaN.
+    """
+    from model.thermo.component import _isclose
+    rtol, atol = endmember.P_rtol, endmember.P_atol
+    assert _isclose(a, b, rtol, atol) == bool(np.isclose(a, b, rtol=rtol, atol=atol))

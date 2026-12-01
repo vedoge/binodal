@@ -192,3 +192,16 @@ def test_evaluations_are_deterministic(bm3_a, T):
     P = 1.0e9
     assert float(bm3_a.V(P, T)) == float(bm3_a.V(P, T))
     assert float(bm3_a.P(T, bm3_a.V0)) == float(bm3_a.P(T, bm3_a.V0))
+
+
+@pytest.mark.parametrize("T", T_GRID)
+@pytest.mark.parametrize("Pf", (1.0e9, 3.0e10))
+def test_dVdPint_dT_is_exactly_zero_and_agrees_with_the_numerical_default(bm3_a, T, Pf):
+    """
+    The model is isothermal, so the override returns exactly zero. The base
+    class's numerical derivative must agree with it to its absolute tolerance,
+    which is what shows the override has not hidden a real T dependence.
+    """
+    from model.thermo.eos.eos import eos
+    assert bm3_a.dVdPint_dT(T, 1.0e5, Pf) == 0.0
+    assert abs(eos.dVdPint_dT(bm3_a, T, 1.0e5, Pf)) < 1.0e-6

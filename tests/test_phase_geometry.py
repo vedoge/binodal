@@ -33,7 +33,7 @@ from scipy.optimize import brentq
 from config import TOLERANCE
 from model.thermo.component import endmember
 from model.thermo.phase import binary_phase
-from tests.conftest import W_REGULAR
+from tests.conftest import W_REGULAR, constant_excess
 
 P_TEST = 1.0e5
 
@@ -169,7 +169,7 @@ def test_one_canyon_is_the_absence_of_a_gap(phase_symmetric, T):
     ``is_one_canyon`` and the spinodal accessors must answer the same question.
 
     They are two readings of the same condition -- W against 2RT -- and every
-    consumer pairs them: ``solver._self_tangent`` asks ``is_one_canyon`` to decide
+    consumer pairs them: ``solver.build_tangents`` asks ``is_one_canyon`` to decide
     whether to look for the tie line that ``inflection_point_1``/``_2`` bracket.
     A predicate that disagreed with them would suppress the self-tangent of
     exactly the phases that have one, so the agreement is asserted on both sides
@@ -211,9 +211,9 @@ _DH_TANGENT = 2500.005        # discriminant = -200  -> 0.5 -/+ 7.07e-4 i
 @pytest.fixture
 def crossing_pair(comp_a, comp_b):
     """Two phases whose G curves cross twice inside (0, 1)."""
-    ph1 = binary_phase(comp_a, comp_b, _W_UPPER)
+    ph1 = binary_phase(comp_a, comp_b, constant_excess(_W_UPPER))
     ph2 = binary_phase(_shifted(comp_a, _DH_CROSSING),
-                       _shifted(comp_b, _DH_CROSSING), _W_LOWER)
+                       _shifted(comp_b, _DH_CROSSING), constant_excess(_W_LOWER))
     return ph1, ph2
 
 
@@ -227,9 +227,9 @@ def near_tangent_pair(comp_a, comp_b):
     imaginary-part filter in ``intersection_with``. This is the case that decides
     whether the returned compositions are real numbers or complex ones.
     """
-    ph1 = binary_phase(comp_a, comp_b, _W_UPPER)
+    ph1 = binary_phase(comp_a, comp_b, constant_excess(_W_UPPER))
     ph2 = binary_phase(_shifted(comp_a, _DH_TANGENT),
-                       _shifted(comp_b, _DH_TANGENT), _W_LOWER)
+                       _shifted(comp_b, _DH_TANGENT), constant_excess(_W_LOWER))
     return ph1, ph2
 
 
@@ -282,9 +282,9 @@ def test_crossings_are_found_when_the_two_endmembers_move_differently(comp_a, co
     reported crossings are checked against a brute-force sign scan of G1 - G2.
     """
     T = 400.0
-    ph1 = binary_phase(comp_a, comp_b, _W_UPPER)
+    ph1 = binary_phase(comp_a, comp_b, constant_excess(_W_UPPER))
     ph2 = binary_phase(_shifted(comp_a, 3000.0),
-                       _shifted(comp_b, -4000.0), _W_LOWER)
+                       _shifted(comp_b, -4000.0), constant_excess(_W_LOWER))
 
     def dG_curves(X: float) -> float:
         return float(ph1.G(X, P_TEST, T)) - float(ph2.G(X, P_TEST, T))
@@ -308,8 +308,8 @@ def test_crossings_of_identical_curves_are_the_endpoints(comp_a, comp_b):
     Two phases over the same endmembers differ only by their interaction term, so
     their curves meet exactly at the pure components.
     """
-    ph1 = binary_phase(comp_a, comp_b, _W_UPPER)
-    ph2 = binary_phase(comp_a, comp_b, _W_LOWER)
+    ph1 = binary_phase(comp_a, comp_b, constant_excess(_W_UPPER))
+    ph2 = binary_phase(comp_a, comp_b, constant_excess(_W_LOWER))
     crossings = np.sort(ph1.intersection_with(ph2, P_TEST, 400.0))
     assert np.isrealobj(crossings)
     assert crossings == pytest.approx([0.0, 1.0], abs=1.0e-12)
@@ -327,8 +327,8 @@ def test_phase_equality_is_symmetric(comp_a, comp_b):
     tangent as connecting a phase it has nothing to do with, depending only on the
     argument order.
     """
-    lower = binary_phase(comp_a, comp_b, 1000.0)
-    upper = binary_phase(comp_a, comp_b, W_REGULAR)
+    lower = binary_phase(comp_a, comp_b, constant_excess(1000.0))
+    upper = binary_phase(comp_a, comp_b, constant_excess(W_REGULAR))
     assert (lower == upper) == (upper == lower)
     assert lower != upper
     assert upper != lower
@@ -340,9 +340,9 @@ def test_phase_equality_requires_the_same_mixing_parameter(comp_a, comp_b):
     same endmembers with different W are different phases, and a difference far
     larger than TOLERANCE must be seen from either side.
     """
-    reference = binary_phase(comp_a, comp_b, W_REGULAR)
+    reference = binary_phase(comp_a, comp_b, constant_excess(W_REGULAR))
     for W in (0.0, 1000.0, 2.0 * W_REGULAR):
-        other = binary_phase(comp_a, comp_b, W)
+        other = binary_phase(comp_a, comp_b, constant_excess(W))
         assert reference != other
         assert other != reference
 
@@ -352,10 +352,10 @@ def test_phase_equality_holds_for_an_identical_rebuild(comp_a, comp_b):
     A phase rebuilt from the same components and interaction parameter is the
     same phase, and a difference in W below TOLERANCE is not resolvable.
     """
-    reference = binary_phase(comp_a, comp_b, W_REGULAR)
-    assert reference == binary_phase(comp_a, comp_b, W_REGULAR)
-    assert reference == binary_phase(comp_a, comp_b, W_REGULAR + 0.1 * TOLERANCE)
-    assert binary_phase(comp_a, comp_b, W_REGULAR + 0.1 * TOLERANCE) == reference
+    reference = binary_phase(comp_a, comp_b, constant_excess(W_REGULAR))
+    assert reference == binary_phase(comp_a, comp_b, constant_excess(W_REGULAR))
+    assert reference == binary_phase(comp_a, comp_b, constant_excess(W_REGULAR + 0.1 * TOLERANCE))
+    assert binary_phase(comp_a, comp_b, constant_excess(W_REGULAR + 0.1 * TOLERANCE)) == reference
 
 
 def test_phase_equality_requires_matching_components(comp_a, comp_b, comp_ideal):
@@ -363,7 +363,7 @@ def test_phase_equality_requires_matching_components(comp_a, comp_b, comp_ideal)
     Phases built on different endmembers are different phases even at the same W,
     and swapping the two endmembers changes which component X counts.
     """
-    reference = binary_phase(comp_a, comp_b, W_REGULAR)
-    assert reference != binary_phase(comp_a, comp_ideal, W_REGULAR)
-    assert reference != binary_phase(comp_ideal, comp_b, W_REGULAR)
-    assert reference != binary_phase(comp_b, comp_a, W_REGULAR)
+    reference = binary_phase(comp_a, comp_b, constant_excess(W_REGULAR))
+    assert reference != binary_phase(comp_a, comp_ideal, constant_excess(W_REGULAR))
+    assert reference != binary_phase(comp_ideal, comp_b, constant_excess(W_REGULAR))
+    assert reference != binary_phase(comp_b, comp_a, constant_excess(W_REGULAR))

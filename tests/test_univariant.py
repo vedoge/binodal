@@ -39,19 +39,29 @@ fixtures in ``conftest``.
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import numpy as np
 import pytest
 from scipy.optimize import brentq, minimize_scalar
 
 from model.curves.curve_tracer import CurveTracer
+from model.curves.track import Track
+from model.examples import OneFluidPhaseSpec, example
+from model.solvers.envelope import undercut
 from model.solvers.univariant import (COINCIDENCE_TOL, NOT_COINCIDENT,
-                                      _min_pair_mismatch, _phase_triples,
-                                      trace_univariants, univariant)
+                                      _best_pair, _min_pair_mismatch,
+                                      _phase_triples, _shared_line,
+                                      _tag_stability, trace_univariants,
+                                      univariant)
 from model.thermo.component import endmember
 from model.thermo.eos.birch_murnaghan import BirchMurnaghan3rd
 from model.thermo.heat_capacity.haas_fisher import HaasFisher
 from model.thermo.phase import binary_phase, phase
 from model.thermo.system import binary_system
+
+from tests.conftest import constant_excess
 
 P_REF, T_REF = 1.0e5, 298.15
 
@@ -140,40 +150,43 @@ def test_coincident_tangents_have_no_mismatch():
 
 def test_tangents_crossing_mid_span_are_not_called_coincident():
     """
-    Two lines that cross in the middle of the span agree exactly at the crossing
-    and disagree everywhere else. This is the case that decides where the
-    comparison is made: measured at the crossing they are indistinguishable,
-    measured at the ends of the span they are as far apart as they ever get.
-
-    The lines below cross at X = 0.5, the midpoint of the [0.2, 0.8] span, and
-    are ``separation`` apart at each end.
+    Two lines that cross in the middle of their span agree exactly at the
+    crossing and disagree everywhere else, so they must not be called
+    coincident. They are compared at X = 0 and X = 1, the chemical potentials
+    each line assigns, where lines crossing at X = 0.5 with slopes of +s and -s
+    are s apart at each end.
     """
-    separation = 600.0
-    # Equal and opposite slopes about X = 0.5: each line is separation/2 from
-    # the crossing value at an end 0.3 away, so the slope is separation/0.6.
-    slope = separation / 0.6
+    slope = 1000.0
     crossing = [_line(+slope, -slope * 0.5), _line(-slope, +slope * 0.5)]
-    assert _min_pair_mismatch(crossing) == pytest.approx(separation * np.sqrt(2.0))
+    assert _min_pair_mismatch(crossing) == pytest.approx(slope * np.sqrt(2.0))
 
 
-def test_comparison_spans_the_union_of_the_two_tangents():
+def test_the_comparison_does_not_depend_on_where_the_feet_are():
     """
-    The span compared is the union of the two tangents' feet, not their overlap.
-    A tangent reaching further out than its partner carries the disagreement out
-    with it, and clipping to the shared range would hide exactly that.
-
-    Here the two lines are made to intersect at X = 0.35, the midpoint of the
-    narrow tangent's own span, so any comparison confined to the narrow tangent
-    would report a far smaller disagreement than the union does.
+    The mismatch is a statement about the two lines -- the chemical potentials
+    they assign -- not about the stretch of axis their feet happen to cover.
+    Moving the feet leaves it unchanged.
     """
-    narrow = _line(+2000.0, -2000.0 * 0.35, x1=0.3, x2=0.4)
-    wide = _line(-2000.0, +2000.0 * 0.35, x1=0.0, x2=1.0)
-    union = _min_pair_mismatch([narrow, wide])
-    # Union span [0.0, 1.0]: the lines differ by 2*2000*|X - 0.35| at each end.
-    expected = np.hypot(2.0 * 2000.0 * 0.35, 2.0 * 2000.0 * 0.65)
-    assert union == pytest.approx(expected)
-    overlap = np.hypot(2.0 * 2000.0 * 0.05, 2.0 * 2000.0 * 0.05)
-    assert union > 5.0 * overlap, "the union span is not being used"
+    wide = [_line(-2000.0, 700.0, x1=0.0, x2=1.0), _line(+2000.0, -700.0, x1=0.0, x2=1.0)]
+    narrow = [_line(-2000.0, 700.0, x1=0.3, x2=0.4), _line(+2000.0, -700.0, x1=0.34, x2=0.36)]
+    assert _min_pair_mismatch(wide) == pytest.approx(_min_pair_mismatch(narrow))
+    assert _min_pair_mismatch(wide) == pytest.approx(np.hypot(1400.0, 2600.0))
+
+
+def test_sliver_tangents_with_different_slopes_are_not_coincident():
+    """
+    Regression: two narrow tie lines at almost the same composition agree at
+    both ends of their combined span whatever their slopes, because the span
+    itself has collapsed. Example 7 traced a false three-phase curve out of such
+    pairs -- slopes 6.9e4 J/mol apart, a span 7.5e-8 wide, and a span-end
+    mismatch of 4e-3 J/mol. Compared at the ends of the axis, the pair below is
+    tens of kJ/mol apart, as its lines really are.
+    """
+    X0, width = 0.4973, 7.5e-8
+    shallow = _line(-120165.0, 0.0, x1=X0, x2=X0 + width)
+    steep = _line(-51565.0, (-120165.0 + 51565.0) * X0, x1=X0, x2=X0 + width)
+    assert abs(shallow.value_at(X0) - steep.value_at(X0)) < 1.0e-6
+    assert _min_pair_mismatch([shallow, steep]) > 3.0e4
 
 
 def test_duplicate_tangents_are_not_a_coincidence():
@@ -216,7 +229,7 @@ def _solid(V0: float, K0: float, H0: float, S0: float) -> endmember:
 def phase_alpha() -> binary_phase:
     """Symmetric phase with the wider miscibility gap (Tc ~ 1804 K)."""
     a = _solid(1.20e-5, 120.0e9, -1.0000e5, 100.0)
-    return binary_phase(a, a, 30000.0)
+    return binary_phase(a, a, constant_excess(30000.0, P_REF))
 
 
 @pytest.fixture(scope="module")
@@ -228,7 +241,7 @@ def phase_beta() -> binary_phase:
     (P, T) rather than a single temperature.
     """
     b = _solid(1.00e-5, 150.0e9, -0.9930e5, 95.0)
-    return binary_phase(b, b, 22000.0)
+    return binary_phase(b, b, constant_excess(22000.0, P_REF))
 
 
 @pytest.fixture(scope="module")
@@ -272,12 +285,24 @@ def test_error_vanishes_on_the_independently_computed_curve(
 def test_error_grows_away_from_the_curve(coincidence, phase_alpha, phase_beta, P):
     """
     The field must actually locate the curve rather than being small everywhere.
-    Ten kelvin off, the disagreement must be larger than the tracer's threshold
-    by orders of magnitude, or the traced curve would be a band.
+
+    Off the curve the mismatch between alpha's self-tangent and the alpha-beta
+    tangent is the gap in height between the two phases' Gibbs minima, which
+    opens linearly in ``T`` at a rate set by their entropy difference -- about
+    5 J/(mol K) here, from the reference entropies 100 and 95. So the field must
+    grow in proportion to the distance off the curve, and ten kelvin off it must
+    already stand well clear of the tracer's threshold, or the traced curve
+    would be a band rather than a line.
+
+    The seeded solve used to miss the alpha-beta tangents entirely away from the
+    curve, which made the field infinite there and hid this structure; the slope
+    solver finds them, and the field is the clean V it should be.
     """
     T = _T_univariant(phase_alpha, phase_beta, P)
-    for dT in (-10.0, +10.0):
-        assert coincidence(P, T + dT) > 100.0 * COINCIDENCE_TOL
+    for sign in (-1.0, +1.0):
+        e5, e10 = coincidence(P, T + 5.0 * sign), coincidence(P, T + 10.0 * sign)
+        assert e10 == pytest.approx(2.0 * e5, rel=0.05)
+        assert e10 > 10.0 * COINCIDENCE_TOL
 
 
 @pytest.mark.parametrize("P", P_ON_CURVE)
@@ -350,7 +375,7 @@ def test_a_repeated_phase_contributes_its_self_tangent_once(
 
     all_distinct = univariant(phase_alpha, phase_beta,
                               binary_phase(phase_beta.component1,
-                                           phase_beta.component2, 1000.0))
+                                           phase_beta.component2, constant_excess(1000.0, P_REF)))
     assert len(all_distinct._distinct_pairs()) == 3
 
 
@@ -362,7 +387,7 @@ def test_error_is_not_coincident_where_the_tangents_run_out(
     number. The tracer treats a non-finite error as unreachable; a finite
     fabricated value would draw a curve through it.
     """
-    T_hot = 1.05 * phase_beta.mixing_parameter / (2.0 * 8.314462618)
+    T_hot = 1.05 * phase_beta.excess.W(P_REF) / (2.0 * 8.314462618)
     assert phase_beta.is_one_canyon(3.0e9, T_hot), "fixture gap has not closed"
     assert coincidence(3.0e9, T_hot) == NOT_COINCIDENT
 
@@ -400,24 +425,29 @@ def test_the_traced_curve_follows_the_independently_computed_one(
 def test_phase_triples_cover_repeated_and_distinct_combinations(
         phase_alpha, phase_beta):
     """
-    Both families of triple must be searched. The one with a repeated phase is
-    the easy one to leave out and the expensive one to lose: it is where a
+    All three families of triple must be searched. The one with a repeated phase
+    is the easy one to leave out and the expensive one to lose: it is where a
     miscibility gap meets a tangent to another phase, which is the only kind of
-    univariant curve a two-phase system has at all.
+    univariant curve a two-phase system has at all. The one with a phase
+    repeated three times is a three-phase line inside a single phase, the only
+    kind a one-phase system has.
 
     For n phases that is n(n-1) ordered pairs as (i, i, j), plus the
-    combinations of three distinct phases.
+    combinations of three distinct phases, plus the n triples (i, i, i).
     """
     two = binary_system(phase_alpha, phase_beta)
-    assert len(_phase_triples(two)) == 2  # (a,a,b) and (b,b,a); no distinct triple
+    # (a,a,b) and (b,b,a); no distinct triple; (a,a,a) and (b,b,b)
+    assert len(_phase_triples(two)) == 2 + 2
 
-    gamma = binary_phase(phase_beta.component1, phase_beta.component2, 1000.0)
+    gamma = binary_phase(phase_beta.component1, phase_beta.component2, constant_excess(1000.0, P_REF))
     three = binary_system(phase_alpha, phase_beta, gamma)
     triples = _phase_triples(three)
-    assert len(triples) == 3 * 2 + 1
-    repeated = [t for t in triples if t[0] == t[1]]
+    assert len(triples) == 3 * 2 + 1 + 3
+    repeated = [t for t in triples if t[0] == t[1] != t[2]]
     distinct = [t for t in triples if t[0] != t[1] and t[1] != t[2] and t[0] != t[2]]
-    assert len(repeated) == 6 and len(distinct) == 1
+    single = [t for t in triples if t[0] == t[1] == t[2]]
+    assert len(repeated) == 6 and len(distinct) == 1 and len(single) == 3
+    assert triples[-3:] == single  # searched last, after the other families
 
 
 def test_trace_univariants_tags_each_track_with_its_phase_triple(
@@ -444,6 +474,118 @@ def test_trace_univariants_tags_each_track_with_its_phase_triple(
 
 
 # ---------------------------------------------------------------------------
+# Stability: which stretches of a univariant curve the equilibrium visits
+# ---------------------------------------------------------------------------
+
+
+def _on_curve_track(phase_alpha, phase_beta) -> Track:
+    """A track through the independently computed univariant points.
+
+    Every flag starts False, so a passing stability test shows the tagging set
+    it rather than inheriting ``Track``'s default of True.
+    """
+    track = Track()
+    for P in P_ON_CURVE:
+        track.add(P, _T_univariant(phase_alpha, phase_beta, P), stable=False)
+    return track
+
+
+def test_a_univariant_curve_with_nothing_below_it_is_stable(
+        coincidence, phase_alpha, phase_beta):
+    """In a system of just its own phases the shared line supports everything.
+
+    On this curve the shared line is horizontal through both phases' minima,
+    which lie on or above it by construction.
+    """
+    track = _on_curve_track(phase_alpha, phase_beta)
+    _tag_stability(track, binary_system(phase_alpha, phase_beta), coincidence)
+    assert all(track.stable)
+
+
+def test_a_fourth_phase_below_the_shared_line_makes_the_curve_metastable(
+        coincidence, phase_alpha, phase_beta):
+    """The coincidence field cannot see a phase outside its triple; the tag can.
+
+    ``deep`` is alpha with its endmember enthalpy lowered by 5 kJ/mol, so its
+    Gibbs curve lies 5 kJ/mol below alpha's everywhere -- below the shared line
+    on the whole curve. The error field is unchanged by adding it, because the
+    triple does not contain it; only the stability tag reflects it.
+    """
+    deep = binary_phase(_solid(1.20e-5, 120.0e9, -1.0500e5, 100.0),
+                        _solid(1.20e-5, 120.0e9, -1.0500e5, 100.0), constant_excess(30000.0, P_REF))
+    track = _on_curve_track(phase_alpha, phase_beta)
+    track.stable = [True] * len(track)
+    _tag_stability(track, binary_system(phase_alpha, phase_beta, deep),
+                   coincidence)
+    assert not any(track.stable)
+
+
+@pytest.fixture(scope="module")
+def example_8():
+    """The applet's example 8: phases A, B, C and Liquid."""
+    return example(8)
+
+
+@pytest.fixture(scope="module")
+def example_8_abl(example_8) -> univariant:
+    """The A-B-Liquid univariant field of example 8."""
+    by_name = {ph.name: ph for ph in example_8}
+    return univariant(by_name["A"], by_name["B"], by_name["Liquid"])
+
+
+class TestSchreinemakersExample8:
+    """The A-B-Liquid curve of the applet's example 8 changes stability at an
+    invariant point.
+
+    Schreinemakers' rules require every univariant curve through an invariant
+    point to be stable on one side of it and metastable on the other, the
+    metastable side being where the one phase absent from the curve -- here C --
+    lies below the three-phase line. Tracks used to carry no stability at all,
+    so this curve was drawn solid straight through the invariant point, near
+    1040 K and 7100 bar, and on to 20 kbar.
+
+    The two state points are consecutive points of the traced curve either side
+    of that invariant point, recorded at full precision: the tracer puts them on
+    the curve only to within :data:`COINCIDENCE_TOL`, so rounding them moves
+    them off it.
+    """
+
+    P_STABLE, T_STABLE = 7.0e8, 1038.134366463394
+    P_META, T_META = 8.0e8, 1053.3074201867746
+
+    def test_both_state_points_are_on_the_curve(self, example_8_abl):
+        field = example_8_abl
+        assert field.error(self.P_STABLE, self.T_STABLE) < COINCIDENCE_TOL
+        assert field.error(self.P_META, self.T_META) < COINCIDENCE_TOL
+
+    def test_the_curve_is_stable_below_the_invariant_point_and_not_above(
+            self, example_8, example_8_abl):
+        system, field = example_8, example_8_abl
+        track = Track()
+        track.add(self.P_STABLE, self.T_STABLE, stable=False)
+        track.add(self.P_META, self.T_META, stable=True)
+        _tag_stability(track, system, field)
+        assert track.stable == [True, False]
+
+    def test_the_phase_below_the_metastable_extension_is_the_absent_one(
+            self, example_8, example_8_abl):
+        """It is C -- the phase the A-B-Liquid curve lacks -- that undercuts it.
+
+        C is a line compound at X = 1, and its foot there lies past the float64
+        ceiling, so the envelope test finds it at the endpoint. About 1.07
+        kJ/mol at 8000 bar, a kilobar past the invariant point.
+        """
+        system, field = example_8, example_8_abl
+        _, pair = _best_pair(field.tangents(self.P_META, self.T_META))
+        slope, intercept = _shared_line(pair)
+        margin, culprit, X = undercut(system, slope, intercept,
+                                      self.P_META, self.T_META)
+        assert culprit.name == "C"
+        assert X == pytest.approx(1.0, abs=1.0e-12)
+        assert margin == pytest.approx(-1073.6, abs=5.0)
+
+
+# ---------------------------------------------------------------------------
 # An asymmetric system, where no closed form is available
 # ---------------------------------------------------------------------------
 
@@ -464,9 +606,9 @@ def asymmetric_field() -> univariant:
     a2 = _solid(1.25e-5, 120.0e9, -0.9500e5, 102.0)
     b1 = _solid(1.00e-5, 150.0e9, -0.9930e5, 95.0)
     b2 = _solid(1.05e-5, 150.0e9, -0.9430e5, 97.0)
-    return univariant(binary_phase(a1, a2, 30000.0),
-                      binary_phase(b1, b2, 22000.0),
-                      binary_phase(b1, b2, 22000.0))
+    return univariant(binary_phase(a1, a2, constant_excess(30000.0, P_REF)),
+                      binary_phase(b1, b2, constant_excess(22000.0, P_REF)),
+                      binary_phase(b1, b2, constant_excess(22000.0, P_REF)))
 
 
 @pytest.fixture(scope="module")
@@ -527,3 +669,76 @@ def test_asymmetric_tangents_are_not_mirror_images(asymmetric_field,
     mirrored = sorted((1.0 - x2, 1.0 - x1) for x1, x2 in feet)
     assert not np.allclose(feet, mirrored, atol=1.0e-6), (
         "the asymmetric fixture is symmetric about X = 0.5 after all")
+
+
+# ---------------------------------------------------------------------------
+# A three-phase line inside one phase. The van Konynenburg-Scott (1980) figure 7
+# type-II van der Waals one-fluid mixture has a liquid-liquid-vapour line ending
+# at an upper critical endpoint, and all three of its phases are dips of the one
+# stable-root Gibbs curve: the line is a tangent touching a single phase at three
+# feet, the triple (i, i, i). The reference is the independent van der Waals
+# three-phase solve of tests/analytic/vdw_three_phase_line.py.
+# ---------------------------------------------------------------------------
+
+_LLV = json.loads((Path(__file__).parent / "data" / "vdw_three_phase_line.json").read_text())
+_LLV_T = np.array([point["T"] for point in _LLV["points"]])
+_LLV_P = np.array([point["P"] for point in _LLV["points"]])
+_LLV_TC1, _LLV_PC1 = _LLV["system"]["Tc1"], _LLV["system"]["Pc1"]
+
+
+@pytest.fixture(scope="module")
+def type_ii_fluid() -> phase:
+    """The vK-S figure 7 mixture, as one stable-root one-fluid phase."""
+    s = _LLV["system"]
+    return OneFluidPhaseSpec(name="Fluid", a1=s["a1"], b1=s["b1"], a2=s["a2"],
+                             b2=s["b2"], k12=s["k12"]).build()
+
+
+@pytest.mark.parametrize("point", _LLV["points"][::10],
+                         ids=lambda p: f"Tr={p['T'] / _LLV_TC1:.3f}")
+def test_one_phase_supplies_all_three_feet_of_a_three_phase_line(type_ii_fluid, point):
+    """At a reference three-phase state the phase's three self-tangents are one line.
+
+    Each of the three tie lines -- liquid-liquid, liquid-vapour and the outer
+    liquid-vapour one -- must survive the admissibility filter, although the
+    middle liquid's foot lies between the outermost canyons: it is a tangency
+    to a middle canyon, not a reach across a gap.
+    """
+    P, T = point["P"], point["T"]
+    field = univariant(type_ii_fluid, type_ii_fluid, type_ii_fluid)
+    tangents = field.tangents(P, T)
+    assert len(tangents) == 3
+    feet = sorted({round(float(X), 5) for tangent in tangents for X in (tangent.x1, tangent.x2)})
+    assert np.allclose(feet, point["X"], atol=1e-4)
+    assert field.error(P, T) < 1e-6
+
+
+def test_a_phase_with_one_gap_has_no_three_phase_line_of_its_own(phase_alpha):
+    """Two canyons give one self-tangent, and so nothing for it to coincide with."""
+    field = univariant(phase_alpha, phase_alpha, phase_alpha)
+    for P in P_ON_CURVE:
+        for T in (600.0, 800.0, 1000.0):
+            assert field.error(P, T) == NOT_COINCIDENT
+
+
+def test_single_phase_three_phase_line_matches_the_independent_vdw_solution(type_ii_fluid):
+    """The traced liquid-liquid-vapour line is the reference line, up to its endpoint.
+
+    The window's west edge, Tr = 0.8, crosses the line, so an edge scan seeds
+    it. The track is the (i, i, i) triple's, is stable throughout (nothing else
+    in a one-phase system can undercut it), lies on the reference to within a
+    few Pa, and runs on past the reference's last point, Tr = 0.90, to the upper
+    critical endpoint near Tr = 0.905, where the two liquids' canyons merge.
+    """
+    window = (0.2 * _LLV_PC1, 0.8 * _LLV_TC1, 0.7 * _LLV_PC1, 0.95 * _LLV_TC1)
+    resolution = ((window[2] - window[0]) / 100, (window[3] - window[1]) / 100)
+    (track,) = trace_univariants(binary_system(type_ii_fluid), window, resolution,
+                                 edge_divisions=2, interior_divisions=1)
+    assert track.phases == (type_ii_fluid,) * 3
+    assert all(track.stable)
+    P = np.array([p.P for p in track])
+    T = np.array([p.T for p in track])
+    on_reference = T <= _LLV_T[-1]
+    assert np.max(np.abs(P[on_reference] - np.interp(T[on_reference], _LLV_T, _LLV_P))) < 50.0
+    assert T.min() == pytest.approx(0.8 * _LLV_TC1)
+    assert 0.900 < T.max() / _LLV_TC1 < 0.91

@@ -14,7 +14,8 @@ import pytest
 from model.solvers.common_tangent import common_tangent
 from model.solvers.tangent_list import tangent_list
 from model.thermo.phase import binary_phase
-from tests.conftest import W_REGULAR
+from tests.conftest import solved_tangent
+from tests.conftest import W_REGULAR, constant_excess
 
 P_TEST = 1.0e5
 T_TEST = 400.0
@@ -30,8 +31,8 @@ def self_tangent(phase_symmetric):
     unambiguous.
     """
     x1, x2 = phase_symmetric.minima(P_TEST, T_TEST)
-    tangent = common_tangent(phase_symmetric, phase_symmetric,
-                             x1, x2, 0.5, P_TEST, T_TEST)
+    tangent = solved_tangent(phase_symmetric, phase_symmetric,
+                             x1, x2, P_TEST, T_TEST)
     assert tangent.valid, "fixture must produce a valid common tangent"
     return tangent
 
@@ -52,7 +53,7 @@ def test_between_ignores_a_phase_with_a_different_mixing_parameter(
     """
     tangents = tangent_list([self_tangent])
     for W in (0.5 * W_REGULAR, 2.0 * W_REGULAR):
-        other = binary_phase(comp_a, comp_a, W)
+        other = binary_phase(comp_a, comp_a, constant_excess(W))
         assert len(tangents.between(other, other)) == 0
         assert len(tangents.between(other, phase_symmetric)) == 0
         assert len(tangents.between(phase_symmetric, other)) == 0

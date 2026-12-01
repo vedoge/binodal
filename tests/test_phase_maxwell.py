@@ -446,7 +446,7 @@ def test_the_canyon_count_agrees_with_the_spinodals(phase_regular):
     Wherever there is a single canyon there is no unstable interval and no
     spinodal to report, and wherever there are two both spinodals resolve. The
     two used to disagree in every regime, which is what made
-    ``solver._self_tangent`` skip exactly the phases it was written to handle.
+    ``solver.build_tangents`` skip exactly the phases it was written to handle.
 
     Checked either side of Tc rather than at it: at T = Tc the two spinodals
     coincide at X = 0.5, which is a single degenerate minimum, and

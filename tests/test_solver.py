@@ -30,15 +30,15 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from model.solvers.solver import (_get_guess, _pairwise_tangents,
-                                  _self_tangent, build_tangents, convex_hull)
+from model.solvers.slope_tangent import slope_tangents
+from model.solvers.solver import build_tangents, convex_hull
 from config import TOLERANCE
 from model.solvers.common_tangent import common_tangent
 from model.solvers.stable_sequence import stable_sequence
 from model.solvers.tangent_list import tangent_list
 from model.thermo.phase import binary_phase
 from model.thermo.system import binary_system
-from tests.conftest import W_REGULAR
+from tests.conftest import W_REGULAR, constant_excess
 
 P_TEST = 1.0e5
 T_GAP = 400.0     # W_REGULAR > 2RT: the regular phase has a miscibility gap here
@@ -96,118 +96,12 @@ def test_the_hull_consumes_what_the_scan_produces(two_phase_system):
     assert isinstance(result, stable_sequence)
 
 
-# ---------------------------------------------------------------------------
-# _get_guess: seeding a tangent solve
-# ---------------------------------------------------------------------------
-
-
-def test_a_convex_checkpoint_seeds_itself(phase_ideal, phase_regular):
-    """
-    Where the phase is locally convex the checkpoint is already a usable seed.
-
-    An ideal solution is convex everywhere, so ``d2G > 0`` holds and the
-    checkpoint is returned unchanged -- there is no canyon to walk into.
-    """
-    assert _get_guess(phase_ideal, phase_regular, 0.5, P_TEST, T_GAP) == 0.5
-
-
-def test_a_concave_checkpoint_seeds_into_the_lower_canyon(phase_regular, phase_ideal):
-    """
-    Inside the unstable interval the checkpoint is not a seed, and the guess
-    moves to the middle of the canyon the tangent contact belongs in.
-
-    Entered when the phase is concave there and its dG is the greater of the
-    two, which at X = 0.5 is a tie -- and the comparison is ``>=``, so the tie
-    takes this branch. The greater slope at the crossing means this phase is the
-    lower curve to the *left* of it, so the contact is on that side and the seed
-    belongs in the lower canyon (0, IP1).
-    """
-    spinodal = phase_regular.inflection_point_1(P_TEST, T_GAP)
-    guess = _get_guess(phase_regular, phase_ideal, 0.5, P_TEST, T_GAP)
-    assert guess == pytest.approx(0.5 * spinodal)
-    assert 0.0 < guess < spinodal, "the seed must clear the spinodal"
-
-
-def test_the_seed_is_inside_the_composition_range(phase_regular, phase_ideal):
-    """
-    Whatever branch is taken, a seed has to be a composition -- the tangent
-    solve clamps it into (0, 1) and will not recover from anything else.
-    """
-    for checkpoint in (0.2, 0.5):
-        guess = _get_guess(phase_regular, phase_ideal,
-                           checkpoint, P_TEST, T_GAP)
-        assert guess is not None and 0.0 <= guess <= 1.0
-
-
-def test_the_seed_is_a_composition_on_every_branch(phase_regular, phase_ideal):
-    """
-    The remaining branch -- concave phase whose dG is the *smaller* of the two
-    -- also produces a composition.
-
-    Reached at X = 0.6, where the regular phase is still inside its spinodal
-    region (upper spinodal ~ 0.834) and its dG has fallen below the ideal
-    phase's, since the two differ by W(1 - 2X). This branch used to fall off the
-    end of the function and return None.
-    """
-    guess = _get_guess(phase_regular, phase_ideal, 0.6, P_TEST, T_GAP)
-    assert guess is not None and 0.0 <= guess <= 1.0
-
-
-def test_the_two_concave_branches_seed_opposite_canyons(phase_regular, phase_ideal):
-    """
-    The two concave branches are mirror images and must seed different sides.
-
-    Which canyon a seed belongs in is decided by comparing slopes at the
-    crossing, so the two branches have to send the solve to opposite ends --
-    a completion that returned the same side for both would make one of the two
-    tangent contacts unreachable.
-    """
-    lower = _get_guess(phase_regular, phase_ideal, 0.5, P_TEST, T_GAP)
-    upper = _get_guess(phase_regular, phase_ideal, 0.6, P_TEST, T_GAP)
-    assert lower < 0.5 < upper
-
-
-def test_a_concave_seed_is_one_of_the_two_mirror_points(phase_symmetric, phase_ideal):
-    """
-    The two concave branches return reflections of one another.
-
-    One returns the middle of the lower canyon (0, IP1), the other the middle of
-    the upper canyon (IP2, 1). For a phase symmetric about X = 0.5 the spinodals
-    satisfy x1 = 1 - x2, so those two values are mirror images -- which is the
-    check that the completed branch is the correct reflection of the existing one
-    and not merely some composition that happens to be in range.
-
-    Both candidates must also lie *outside* the spinodal interval. That is the
-    property with physical content: a seed left on the concave stretch is a
-    composition no tangent foot can occupy, and the solve either walks back out
-    of it or converges on the trivial x1 == x2.
-
-    Which of the two fires at a given checkpoint depends on the slope
-    comparison, and that in turn depends on the endmember offsets of both
-    phases, so the assertion is on the pair of candidates rather than on a
-    particular checkpoint producing a particular one.
-    """
-    x1 = phase_symmetric.inflection_point_1(P_TEST, T_GAP)
-    x2 = phase_symmetric.inflection_point_2(P_TEST, T_GAP)
-    assert x1 == pytest.approx(1.0 - x2, abs=1.0e-12), "fixture must be symmetric"
-
-    candidates = (0.5 * x1, 0.5 * (1.0 + x2))
-    assert candidates[0] == pytest.approx(1.0 - candidates[1], abs=1.0e-12)
-    assert candidates[0] < x1, "the lower seed must clear the spinodal"
-    assert candidates[1] > x2, "the upper seed must clear the spinodal"
-
-    for checkpoint in (0.5, 0.6, 0.7):
-        assert float(phase_symmetric.d2G(checkpoint, P_TEST, T_GAP)) < 0.0, (
-            "checkpoint must be inside the unstable interval to reach these branches")
-        guess = _get_guess(phase_symmetric, phase_ideal,
-                           checkpoint, P_TEST, T_GAP)
-        assert min(abs(guess - c) for c in candidates) < 1.0e-12
 
 
 def test_a_pairwise_scan_returns_tangents_between_two_phases(phase_ideal,
                                                              phase_regular):
     """A scan over two distinct phases returns a tangent_list."""
-    result = _pairwise_tangents(phase_ideal, phase_regular, P_TEST, T_GAP)
+    result = slope_tangents(phase_ideal, phase_regular, P_TEST, T_GAP)
     assert isinstance(result, tangent_list)
 
 
@@ -223,8 +117,8 @@ def test_scanning_a_two_phase_system_completes(two_phase_system):
 
 
 def test_a_self_tangent_scan_returns_a_tangent_list(phase_ideal):
-    """``_self_tangent`` returns a tangent_list, empty when there is no gap to bridge."""
-    result = _self_tangent(phase_ideal, P_TEST, T_GAP)
+    """A self-tangent scan returns a tangent_list, empty when there is no gap to bridge."""
+    result = slope_tangents(phase_ideal, phase_ideal, P_TEST, T_GAP)
     assert isinstance(result, tangent_list)
     assert len(result) == 0, "a convex phase has no miscibility gap to bridge"
 
@@ -353,8 +247,8 @@ def test_the_scan_runs_over_a_system_whose_curves_cross(comp_a, comp_b):
     is the property under test; which tangents it should contain is covered by
     the self-tangent tests above.
     """
-    system = binary_system(binary_phase(comp_a, comp_b, 0.0),
-                           binary_phase(comp_a, comp_b, W_REGULAR))
+    system = binary_system(binary_phase(comp_a, comp_b, constant_excess(0.0)),
+                           binary_phase(comp_a, comp_b, constant_excess(W_REGULAR)))
     tangents = build_tangents(system, P_TEST, T_GAP)
     assert isinstance(tangents, tangent_list)
 
@@ -390,34 +284,15 @@ def test_a_gapped_phase_that_yields_no_tangent_is_reported(phase_symmetric, monk
 
     An empty list is the answer for a phase with no gap, so returning one here
     would silently lose an equilibrium the diagram needs. The guard cannot be
-    reached with the seeds the scan uses -- the mixing minima are the analytic
-    answer for this solution model, so the solve converges on them immediately
-    -- so the seeds are collapsed onto a single point to force it, and the
-    message is checked for the parameters needed to diagnose a real occurrence.
+    reached through the slope solver on this phase -- a gap always has its tie
+    line between its two canyons -- so the canyon-pair search is made to come
+    back empty, and the message is checked for the state needed to diagnose a
+    real occurrence.
     """
-    monkeypatch.setattr(type(phase_symmetric), "minima_mixed",
-                        lambda self, P, T: np.array([0.5, 0.5]))
+    import model.solvers.solver as solver_module
+    monkeypatch.setattr(solver_module, "_tangents", lambda A, B, P, T: [])
 
-    with pytest.raises(ValueError, match="No common tangent was found"):
-        build_tangents(binary_system(phase_symmetric), P_TEST, T_GAP)
-
-
-def test_a_gap_whose_mixing_curve_has_no_two_feet_is_reported(phase_symmetric,
-                                                              monkeypatch):
-    """
-    A gap the mixing curve cannot corroborate is an error, not an empty answer.
-
-    ``_self_tangent`` unpacks two feet from ``minima_mixed`` and has already
-    returned for the phase with no gap, so a shorter array means the phase is
-    disagreeing with itself. Seeding a solve on one foot would converge on the
-    trivial x1 == x2, and returning nothing would lose a two-phase field the
-    diagram needs, so the length is guarded and the state named in the message.
-    """
-    assert not phase_symmetric.is_one_canyon(P_TEST, T_GAP)
-    monkeypatch.setattr(type(phase_symmetric), "minima_mixed",
-                        lambda self, P, T: np.array([0.5]))
-
-    with pytest.raises(ValueError, match=f"P={P_TEST}, T={T_GAP}"):
+    with pytest.raises(ValueError, match=f"No common tangent was found.*P={P_TEST}, T={T_GAP}"):
         build_tangents(binary_system(phase_symmetric), P_TEST, T_GAP)
 
 
@@ -433,3 +308,119 @@ def test_a_scan_above_the_critical_temperature_finds_no_self_tangent(phase_symme
     assert phase_symmetric.is_one_canyon(P_TEST, T_no_gap)
     tangents = build_tangents(binary_system(phase_symmetric), P_TEST, T_no_gap)
     assert len(tangents) == 0
+
+
+# ---------------------------------------------------------------------------
+# Seeding
+# ---------------------------------------------------------------------------
+
+
+def test_the_liquid_rich_b_liquid_tie_line_is_found():
+    """Regression: a solution's tie line to the far flank of a line compound.
+
+    Example 7's B is a line compound: convex across the whole axis, with a
+    Gibbs minimum at X = 0.5 a few thousandths wide. Liquid has a tie line to
+    each flank of it, which is a double root of the slope solver's intercept
+    mismatch; the seeded solve this replaced used to slide onto the B-poor one
+    and lose the Liquid-rich tie line, with the Liquid field beyond it.
+    """
+    from model.examples import example
+
+    P, T = 1.0e5, 898.15
+    phases = {ph.name: ph for ph in example(7)}
+    tangents = slope_tangents(phases["B"], phases["Liquid"], P, T)
+    rich = [t for t in tangents if t.ph1 is phases["B"]]
+    assert len(rich) == 1
+    # The Java applet's section at this state: B-Liquid 0.50046 to 0.72173.
+    assert float(rich[0].x1) == pytest.approx(0.5004584, abs=1.0e-6)
+    assert float(rich[0].x2) == pytest.approx(0.7217323, abs=1.0e-6)
+
+
+class TestSeedingRecoversDroppedFields:
+    """Two stability fields the single-seed scan was losing entirely.
+
+    Both are line-compound systems, and in both the compound's own field is a
+    few thousandths of the axis wide or less -- narrow enough that losing it
+    changes the diagram's topology rather than its precision. The expected
+    compositions below are cross-checked against a 200001-point brute-force
+    lower convex hull of the same system, which is independent of the tangent
+    construction entirely.
+    """
+
+    P = 1.0e5
+
+    def _sequence(self, ex, T):
+        """Build the system once: tangents must refer to its own phases."""
+        from model.examples import example
+        sys_ = example(ex)
+        return convex_hull(sys_, build_tangents(sys_, self.P, T), self.P, T)
+
+    def test_example_7_recovers_phase_b_at_1000_K(self):
+        """Was 3 fields, with B absent from the axis altogether.
+
+        The tangent that carries B has its Liquid contact at 0.3066 and its B
+        contact at 0.4975 -- Liquid on the left -- which is the orientation
+        the old seeding could not produce.
+        """
+        sequence = self._sequence(7, 1000.0)
+        assert len(sequence) == 7
+        assert [ph.name for ph in sequence.phases()] == [
+            "A", "Liquid", "B", "Liquid"]
+        X = sequence.X
+        assert X[3] == pytest.approx(0.306555, abs=1.0e-4)
+        assert X[4] == pytest.approx(0.497452, abs=1.0e-4)
+        assert X[6] == pytest.approx(0.691176, abs=1.0e-4)
+
+    def test_example_8_recovers_phase_b_at_800_K(self):
+        """Was 3 fields, and the Liquid onset was in the wrong place.
+
+        B's own window here is about 7e-6 wide -- below the resolution of the
+        brute-force grid -- so what is checked is that B is present and in the
+        right order, plus the Liquid onset, which the grid does resolve: it
+        sits at 0.6804, where the old scan put it at 0.6315.
+
+        The Liquid-C tie line and C's field at X = 1 close the sequence. C's
+        tangency foot lies near ``1 - X = 1e-32``, beyond float64, and was
+        missing until pinned tangents; the Java applet's section at 798.15 K
+        has the tie line from 0.8256.
+        """
+        sequence = self._sequence(8, 800.0)
+        assert len(sequence) == 7
+        assert [ph.name for ph in sequence.phases()] == ["A", "B", "Liquid", "C"]
+        assert sequence.X[4] == pytest.approx(0.680422, abs=1.0e-3)
+        assert sequence.X[5] == pytest.approx(0.8257, abs=1.0e-3)
+
+    def test_the_liquid_onset_of_example_8_matches_a_brute_force_hull(self):
+        """The one number here that an independent method can confirm.
+
+        Sampling every phase on a dense grid, taking the pointwise minimum and
+        walking its lower convex hull uses no part of the tangent solver, so
+        agreement is evidence about the answer rather than about the code.
+        """
+        import numpy as np
+
+        from model.examples import example
+
+        T = 800.0
+        sys_ = example(8)
+        X = np.linspace(0.0, 1.0, 200001)
+        lowest = np.full(X.size, np.inf)
+        for ph in sys_:
+            lowest = np.minimum(
+                lowest, np.array([float(ph.G(x, self.P, T)) for x in X]))
+
+        hull = []
+        for point in zip(X, lowest):
+            while len(hull) >= 2:
+                (x0, y0), (x1, y1) = hull[-2], hull[-1]
+                if (y1 - y0) * (point[0] - x1) >= (point[1] - y1) * (x1 - x0):
+                    hull.pop()
+                else:
+                    break
+            hull.append(point)
+
+        # The Liquid field opens where the hull leaves its last tie line, i.e.
+        # at the vertex beyond the compound at X = 1/2.
+        onset = min(x for x, _ in hull if x > 0.55)
+        assert onset == pytest.approx(0.680422, abs=1.0e-3)
+

@@ -27,7 +27,8 @@ import pytest
 
 from model.solvers.common_tangent import NO_COMMON_TANGENT, common_tangent
 from model.thermo.phase import binary_phase, phase
-from tests.conftest import W_REGULAR, rel_err
+from tests.conftest import solved_tangent
+from tests.conftest import W_REGULAR, constant_excess, rel_err
 
 P_TEST = 1.0e5
 T_TEST = 400.0  # below Tc = W/2R ~ 722 K, so the symmetric phase has a gap
@@ -45,7 +46,7 @@ def tangent(phase_symmetric: phase) -> common_tangent:
     """
     ph = phase_symmetric
     x1, x2 = ph.minima(P_TEST, T_TEST)
-    result = common_tangent(ph, ph, x1, x2, 0.5, P_TEST, T_TEST)
+    result = solved_tangent(ph, ph, x1, x2, P_TEST, T_TEST)
     assert result.valid, "fixture must produce a valid common tangent"
     return result
 
@@ -59,9 +60,9 @@ def no_tangent(comp_a, comp_b) -> common_tangent:
     curves that meet only at X = 0 and X = 1, so the equal-chemical-potential
     system has no interior solution and the constructor must report failure.
     """
-    result = common_tangent(binary_phase(comp_a, comp_b, 0.0),
-                            binary_phase(comp_a, comp_b, W_REGULAR),
-                            0.2, 0.8, 0.5, P_TEST, T_TEST)
+    result = solved_tangent(binary_phase(comp_a, comp_b, constant_excess(0.0)),
+                            binary_phase(comp_a, comp_b, constant_excess(W_REGULAR)),
+                            0.2, 0.8, P_TEST, T_TEST)
     assert not result.valid, "fixture must fail to find a common tangent"
     return result
 
@@ -185,7 +186,7 @@ def test_reversed_seeds_produce_the_same_ordered_tangent(phase_symmetric, tangen
     """
     ph = phase_symmetric
     x1, x2 = ph.minima(P_TEST, T_TEST)
-    reversed_seeds = common_tangent(ph, ph, x2, x1, 0.5, P_TEST, T_TEST)
+    reversed_seeds = solved_tangent(ph, ph, x2, x1, P_TEST, T_TEST)
     assert reversed_seeds.valid
     assert float(reversed_seeds.x1) < float(reversed_seeds.x2)
     assert rel_err(float(reversed_seeds.x1), float(tangent.x1)) < 1.0e-9
@@ -200,9 +201,9 @@ def test_validate_swaps_the_phases_along_with_the_compositions(comp_a, comp_b):
     every geometric accessor -- which evaluates ``ph1.G(x1)`` and ``ph2.G(x2)``
     -- would then describe a line touching neither curve.
     """
-    left = binary_phase(comp_a, comp_b, 0.0)
-    right = binary_phase(comp_a, comp_b, W_REGULAR)
-    tangent = common_tangent(left, right, 0.9, 0.1, 0.5, P_TEST, T_TEST)
+    left = binary_phase(comp_a, comp_b, constant_excess(0.0))
+    right = binary_phase(comp_a, comp_b, constant_excess(W_REGULAR))
+    tangent = solved_tangent(left, right, 0.9, 0.1, P_TEST, T_TEST)
     tangent.x1, tangent.x2 = 0.8, 0.2
     tangent.ph1, tangent.ph2 = left, right
 
@@ -214,9 +215,9 @@ def test_validate_swaps_the_phases_along_with_the_compositions(comp_a, comp_b):
 
 def test_validate_leaves_an_already_ordered_tangent_alone(comp_a, comp_b):
     """An in-order tangent passes through ``validate`` untouched."""
-    left = binary_phase(comp_a, comp_b, 0.0)
-    right = binary_phase(comp_a, comp_b, W_REGULAR)
-    tangent = common_tangent(left, right, 0.9, 0.1, 0.5, P_TEST, T_TEST)
+    left = binary_phase(comp_a, comp_b, constant_excess(0.0))
+    right = binary_phase(comp_a, comp_b, constant_excess(W_REGULAR))
+    tangent = solved_tangent(left, right, 0.9, 0.1, P_TEST, T_TEST)
     tangent.x1, tangent.x2 = 0.2, 0.8
     tangent.ph1, tangent.ph2 = left, right
 
@@ -320,8 +321,8 @@ def test_a_tangent_collapsed_to_a_point_is_not_reported_stable(phase_ideal):
     construction reading the ``stable`` flag would admit a tie line of zero
     width as an equilibrium.
     """
-    degenerate = common_tangent(phase_ideal, phase_ideal,
-                                0.2, 0.8, 0.5, P_TEST, T_TEST)
+    degenerate = solved_tangent(phase_ideal, phase_ideal,
+                                0.2, 0.8, P_TEST, T_TEST)
     assert not degenerate.valid
     assert degenerate.x1 == NO_COMMON_TANGENT
     assert degenerate.x2 == NO_COMMON_TANGENT

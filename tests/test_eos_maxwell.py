@@ -303,3 +303,16 @@ def test_second_virial_coefficient(vdw_a, T):
     B_numeric = 2.0 * g(5.0) - g(10.0)
     B_analytic = vdw_a.b - vdw_a.a / (R * T)
     assert abs(B_numeric - B_analytic) / vdw_a.b < 1.0e-6
+
+
+@pytest.mark.parametrize("T", T_GRID)
+@pytest.mark.parametrize("Pf", P_GRID[1:])
+def test_default_dVdPint_dT_matches_a_direct_difference(vdw_a, T, Pf):
+    """
+    van der Waals has no closed-form override, so this exercises the numerical
+    default in the base class against an independent central difference of
+    VdPint. The entropy of every EOS without an override rests on it.
+    """
+    P0 = P_GRID[0]
+    numeric = d1(lambda t: float(vdw_a.VdPint(t, P0, Pf)), T, step=T * 1.0e-4)
+    assert rel_err(vdw_a.dVdPint_dT(T, P0, Pf), numeric) < 1.0e-6

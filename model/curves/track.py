@@ -51,6 +51,27 @@ class Track:
         self.points.append(Point(P, T))
         self.stable.append(stable)
 
+    def reversed(self) -> Track:
+        """Return a copy of the track with its points in the opposite order.
+
+        :return: New track running from this one's last point to its first,
+                 with the stability flags reversed alongside and the same tag.
+        :rtype: Track
+        """
+        return Track(self.points[::-1], self.stable[::-1], self.phases)
+
+    def extend(self, other: Track) -> None:
+        """Append every point of another track, in its order, to this one.
+
+        Used to join the two legs traced from an interior seed. The other
+        track's tag is not taken; this track keeps its own.
+
+        :param other: Track whose points and stability flags are appended.
+        :type other: Track
+        """
+        self.points.extend(other.points)
+        self.stable.extend(other.stable)
+
     def point(self, i: int) -> Point:
         """Get the i-th point in the track.
 

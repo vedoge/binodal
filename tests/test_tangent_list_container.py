@@ -18,6 +18,7 @@ from __future__ import annotations
 import pytest
 
 from model.solvers.common_tangent import common_tangent
+from tests.conftest import solved_tangent
 from model.solvers.tangent_list import tangent_list
 
 P_TEST = 1.0e5
@@ -33,7 +34,7 @@ def tangent(phase_symmetric) -> common_tangent:
     """A converged self-tangent to use as list content."""
     ph = phase_symmetric
     x1, x2 = ph.minima(P_TEST, T_TEST)
-    result = common_tangent(ph, ph, x1, x2, 0.5, P_TEST, T_TEST)
+    result = solved_tangent(ph, ph, x1, x2, P_TEST, T_TEST)
     assert result.valid, "fixture must produce a valid common tangent"
     return result
 
@@ -113,8 +114,8 @@ def test_integer_indexing_returns_the_tangent_itself(tangent):
 
 def test_negative_indexing_reaches_the_last_tangent(tangent, phase_ideal):
     """Negative indices behave as they do on a plain list."""
-    other = common_tangent(phase_ideal, phase_ideal,
-                           0.2, 0.8, 0.5, P_TEST, T_TEST)
+    other = solved_tangent(phase_ideal, phase_ideal,
+                           0.2, 0.8, P_TEST, T_TEST)
     tangents = tangent_list([tangent, other])
     assert tangents[-1] is other
 
@@ -146,8 +147,8 @@ def test_empty_slice_is_still_a_tangent_list(tangent):
 
 def test_item_assignment_replaces_a_tangent(tangent, phase_ideal):
     """Assigning at an index overwrites in place."""
-    other = common_tangent(phase_ideal, phase_ideal,
-                           0.2, 0.8, 0.5, P_TEST, T_TEST)
+    other = solved_tangent(phase_ideal, phase_ideal,
+                           0.2, 0.8, P_TEST, T_TEST)
     tangents = tangent_list([tangent])
     tangents[0] = other
     assert tangents[0] is other and len(tangents) == 1
@@ -179,8 +180,8 @@ def test_rejected_assignment_leaves_the_original_in_place(tangent):
 
 def test_iterates_in_insertion_order(tangent, phase_ideal):
     """Order is preserved: scans accumulate tangents and later read them back."""
-    other = common_tangent(phase_ideal, phase_ideal,
-                           0.2, 0.8, 0.5, P_TEST, T_TEST)
+    other = solved_tangent(phase_ideal, phase_ideal,
+                           0.2, 0.8, P_TEST, T_TEST)
     assert list(tangent_list([tangent, other])) == [tangent, other]
 
 
@@ -191,3 +192,67 @@ def test_an_empty_list_is_falsy_and_a_populated_one_is_truthy(tangent):
     """
     assert not tangent_list()
     assert tangent_list([tangent])
+
+
+# ---------------------------------------------------------------------------
+# add_unique
+# ---------------------------------------------------------------------------
+
+
+def test_add_unique_keeps_a_new_valid_tangent(tangent):
+    tangents = tangent_list()
+    assert tangents.add_unique(tangent) is True
+    assert list(tangents) == [tangent]
+
+
+def test_add_unique_rejects_a_second_copy_of_the_same_tangent(tangent, phase_symmetric):
+    """Distinct seeds converging on one root must not be stored twice.
+
+    The second object is solved independently, so it agrees with the first
+    only to solver precision -- which is exactly the case ``same_as`` exists
+    to recognise.
+    """
+    ph = phase_symmetric
+    x1, x2 = ph.minima(P_TEST, T_TEST)
+    again = solved_tangent(ph, ph, x1, x2, P_TEST, T_TEST)
+    assert again is not tangent and again.same_as(tangent)
+
+    tangents = tangent_list()
+    tangents.add_unique(tangent)
+    assert tangents.add_unique(again) is False
+    assert len(tangents) == 1
+
+
+def test_add_unique_drops_an_invalid_tangent(phase_ideal):
+    """A solve that did not converge carries no geometry worth keeping.
+
+    Keeping it would also defeat the de-duplication, since ``same_as`` reports
+    any two degenerate tangents as the same one.
+    """
+    failed = solved_tangent(phase_ideal, phase_ideal,
+                            0.2, 0.8, P_TEST, T_TEST)
+    assert not failed.valid, "fixture must fail to converge"
+
+    tangents = tangent_list()
+    assert tangents.add_unique(failed) is False
+    assert len(tangents) == 0
+
+
+def test_add_unique_keeps_distinct_tangents_between_the_same_phases(
+        phase_symmetric, tangent):
+    """Same phases, different compositions: two tangents, not one."""
+    ph = phase_symmetric
+    shifted = common_tangent.__new__(common_tangent)
+    shifted.__dict__.update(tangent.__dict__)
+    shifted.x1 = tangent.x1 + 0.01
+
+    tangents = tangent_list()
+    tangents.add_unique(tangent)
+    assert tangents.add_unique(shifted) is True
+    assert len(tangents) == 2
+
+
+@pytest.mark.parametrize("bad", NOT_TANGENTS, ids=NOT_TANGENT_IDS)
+def test_add_unique_enforces_the_same_type_guard_as_append(bad):
+    with pytest.raises(TypeError):
+        tangent_list().add_unique(bad)

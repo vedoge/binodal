@@ -20,7 +20,7 @@ import pytest
 
 from model.thermo.phase import binary_phase
 from model.thermo.system import binary_system
-from tests.conftest import W_REGULAR
+from tests.conftest import W_REGULAR, constant_excess
 
 
 def test_empty_system_has_no_phases():
@@ -123,8 +123,8 @@ def test_distinct_but_equal_phases_are_both_kept(comp_a, comp_b):
     identical phases are equal. The system still stores both: it is a list, not
     a set, and collapsing them would change what a scan is asked to do.
     """
-    first = binary_phase(comp_a, comp_b, W_REGULAR)
-    second = binary_phase(comp_a, comp_b, W_REGULAR)
+    first = binary_phase(comp_a, comp_b, constant_excess(W_REGULAR))
+    second = binary_phase(comp_a, comp_b, constant_excess(W_REGULAR))
     assert first == second, "fixture assumption: the two phases compare equal"
 
     system = binary_system(first, second)

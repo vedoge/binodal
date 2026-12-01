@@ -17,6 +17,7 @@ All quantities are SI (see CLAUDE.md).
 
 from __future__ import annotations
 
+import gc
 from typing import Any, Callable
 
 import numpy as np
@@ -26,10 +27,12 @@ from scipy.constants import R
 from scipy.differentiate import derivative
 
 from model.thermo.component import endmember
+from model.thermo.eos.berman import BermanVolume
 from model.thermo.eos.birch_murnaghan import BirchMurnaghan3rd
 from model.thermo.eos.redlich_kwong import RedlichKwong
 from model.thermo.eos.van_der_waals import VanDerWaals
 from model.thermo.eos.virial import Virial
+from model.thermo.excess import LinearExcess
 from model.thermo.heat_capacity.haas_fisher import HaasFisher
 from model.thermo.phase import binary_phase
 
@@ -199,6 +202,119 @@ def rel_err(a: float, b: float) -> float:
 
 
 # ---------------------------------------------------------------------------
+# Test ordering
+# ---------------------------------------------------------------------------
+
+
+def _uses_tk(module: Any) -> bool:
+    """Decide whether a test module drives Tk.
+
+    The marker is a module-level ``tk`` -- the conventional
+    ``import tkinter as tk`` -- which every applet test module carries and no
+    model or plotting test module does.
+
+    :param module: The test module.
+    :type module: module
+    :return: True if the module has a module-level ``tk``.
+    :rtype: bool
+    """
+    return hasattr(module, "tk")
+
+
+def pytest_collection_modifyitems(session: pytest.Session, config: pytest.Config,
+                                  items: list[pytest.Item]) -> None:
+    """Run every Tk-using test after all the others.
+
+    The first Tk interpreter a process creates registers it with macOS as a
+    foreground GUI application, and the registration outlives the interpreter.
+    From then on, any test that holds the main thread for a few seconds without
+    servicing the window-server's events -- most of the numerical suite -- gets
+    the process reported as "not responding", inviting a force-quit of a run
+    that is merely busy. Running the Tk tests last confines that window to the
+    end of the session, where they pump the event loop themselves.
+
+    The reordering is stable: the model and plotting tests keep their relative
+    order, and so do the Tk tests.
+
+    :param session: The pytest session.
+    :type session: pytest.Session
+    :param config: The pytest configuration.
+    :type config: pytest.Config
+    :param items: The collected tests, reordered in place.
+    :type items: list[pytest.Item]
+    """
+    items.sort(key=lambda item: _uses_tk(getattr(item, "module", None)))
+
+
+# ---------------------------------------------------------------------------
+# Session teardown
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _shut_down_wolfram_kernel():
+    """Terminate the shared Wolfram session once the test session ends.
+
+    The Wolfram export tests start :func:`plotting.kernel.kernel`'s process-wide
+    session and nothing else closes it. Left open, its non-daemon threads hang
+    the interpreter at exit, and killing the hung run orphans the kernel (see
+    :func:`plotting.kernel.shutdown`). Imported only here, at teardown, so the
+    ``model`` tests never depend on ``plotting``.
+    """
+    yield
+    from plotting.kernel import shutdown
+    shutdown()
+
+
+@pytest.fixture(autouse=True)
+def _finalize_tk_objects_on_the_main_thread(request):
+    """Collect a Tk-using test's garbage on the main thread, as it tears down.
+
+    A destroyed applet's widgets, variables and images sit in reference
+    cycles (widget -> callback -> controller -> widget) that only the cyclic
+    garbage collector frees, and it runs on whichever thread happens to be
+    allocating -- often a render thread still busy with a job the test did
+    not wait for. A Tk object finalised off the main thread makes
+    ``_tkinter`` wait about a second for a mainloop to marshal the call to
+    before it gives up ("main thread is not in main loop"), so a few dozen of
+    them stall a render job past a test's timeout; a Tk interpreter
+    finalised there aborts the process.
+
+    Collecting at teardown alone is not enough: an automatic collection
+    triggered *during* the test, on the render thread or a process pool's
+    manager thread, finds the same garbage (a panel destroyed mid-test, or a
+    previous fixture's root) and aborts in ``Tcl_AsyncDelete``. So automatic
+    collection is switched off for the whole of a Tk-using test -- setup,
+    call and teardown -- and the only collection is the explicit one here.
+
+    After the test's own teardown (which shuts its applet's worker down),
+    every render thread is first allowed to finish its last job and exit, and
+    the garbage is then collected here, on the main thread, where Tk expects
+    it. Only for test modules that use Tk, so the model tests pay nothing.
+    """
+    if not _uses_tk(request.module):
+        yield
+        return
+    import threading
+
+    from app.worker import THREAD_NAME
+    was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+        for thread in threading.enumerate():
+            if thread.name == THREAD_NAME:
+                thread.join(timeout=120.0)
+                if thread.is_alive():
+                    pytest.fail(f"A render thread was still running 120 s after "
+                                f"{request.node.nodeid}; was its worker shut down?")
+        gc.collect()
+    finally:
+        if was_enabled:
+            gc.enable()
+
+
+# ---------------------------------------------------------------------------
 # Fixtures: equations of state
 # ---------------------------------------------------------------------------
 
@@ -270,6 +386,42 @@ def virial_b() -> Virial:
 def virial_ideal() -> Virial:
     """Virial EOS with B = C = 0: the ideal-gas limit, PV = RT exactly."""
     return Virial(0.0, 0.0)
+
+
+@pytest.fixture
+def berman_a() -> BermanVolume:
+    """
+    Berman volume model with the forsterite-like parameters of the Java
+    BinaryApplet's example 2 (its olivine phase, second component).
+
+    Given in the applet's own units so the numbers can be read against the
+    Java source; ``from_berman_units`` converts them to SI.
+    """
+    return BermanVolume.from_berman_units(1.35533, -7.91e-07, 1.351e-12,
+                                          2.9464e-05, 8.8633e-09)
+
+
+@pytest.fixture
+def berman_b() -> BermanVolume:
+    """
+    A second, distinct Berman volume model, from the same example's first
+    component, so two solids are not degenerate. Its v2 is zero, so its volume
+    is linear in pressure and :meth:`BermanVolume.P` takes its other branch.
+    """
+    return BermanVolume.from_berman_units(0.35533, -2.91e-07, 0.0,
+                                          1.0464e-05, 8.8633e-09)
+
+
+@pytest.fixture
+def berman_incompressible() -> BermanVolume:
+    """
+    Berman volume model with v1 = v2 = 0: volume depends on temperature alone.
+
+    Nine of the applet's components are specified this way, and the case has to
+    keep working -- V, VdPint and the standard-state potential all remain
+    well defined; only the inversion P(T, V) does not.
+    """
+    return BermanVolume.from_berman_units(2.0, 0.0, 0.0, 2.0e-05, 0.0)
 
 
 @pytest.fixture
@@ -353,6 +505,47 @@ def comp_solid_b(bm3_b: BirchMurnaghan3rd, cp_b: HaasFisher) -> endmember:
 W_REGULAR = 12000.0  # regular-solution interaction parameter, J/mol
 
 
+def solved_tangent(ph1: Any, ph2: Any, x1: float, x2: float, P: float, T: float) -> Any:
+    """
+    The common tangent between two phases nearest a pair of guessed feet.
+
+    Tests used to build a tangent by handing ``common_tangent`` two seeds and
+    letting it solve from them. The constructor now only judges feet it is
+    given, and solving is :func:`model.solvers.slope_tangent.slope_tangents`'s
+    job; this keeps those tests reading the same way. Passing the same phase
+    twice asks for its self-tangent.
+
+    :return: The tangent whose foot on ``ph1`` and foot on ``ph2`` lie closest
+        to ``x1`` and ``x2``; or, if the phases share no tangent, the invalid
+        tangent built from the guesses themselves.
+    """
+    from model.solvers.common_tangent import common_tangent
+    from model.solvers.slope_tangent import slope_tangents
+
+    def distance(t: Any) -> float:
+        a, b = (t.x1, t.x2) if t.ph1 is ph1 else (t.x2, t.x1)
+        return abs(float(a) - x1) + abs(float(b) - x2)
+
+    tangents = list(slope_tangents(ph1, ph1 if ph2 is ph1 else ph2, P, T))
+    if not tangents:
+        return common_tangent(ph1, ph2, x1, x2, P, T)
+    return min(tangents, key=distance)
+
+
+def constant_excess(W: num, P0: num = P0) -> LinearExcess:
+    """
+    A pressure-independent excess model at a fixed W, anchored at the test
+    suite's reference pressure by default.
+
+    Every phase fixture below predates :mod:`model.thermo.excess` and was
+    written against a bare scalar interaction parameter; this reproduces that
+    exactly (``dW/dP = 0``) while giving :class:`binary_phase` the
+    ``excess_model`` its constructor now requires, without scattering
+    ``LinearExcess(W, 0.0, P0)`` across every call site.
+    """
+    return LinearExcess(W, 0.0, P0)
+
+
 @pytest.fixture
 def phase_regular(comp_a: endmember, comp_b: endmember) -> binary_phase:
     """
@@ -362,13 +555,13 @@ def phase_regular(comp_a: endmember, comp_b: endmember) -> binary_phase:
     this phase exhibits both the one-minimum and two-minimum topologies over the
     test temperature grid.
     """
-    return binary_phase(comp_a, comp_b, W_REGULAR)
+    return binary_phase(comp_a, comp_b, constant_excess(W_REGULAR))
 
 
 @pytest.fixture
 def phase_ideal(comp_a: endmember, comp_b: endmember) -> binary_phase:
     """Ideal solution (W = 0): no excess Gibbs energy, no miscibility gap."""
-    return binary_phase(comp_a, comp_b, 0.0)
+    return binary_phase(comp_a, comp_b, constant_excess(0.0))
 
 
 @pytest.fixture
@@ -388,7 +581,7 @@ def phase_solid(comp_solid_a: endmember, comp_solid_b: endmember) -> binary_phas
     ``BirchMurnaghan3rd.V`` has no root to return, and the mixture inherits the
     nearer of the two at around -12.6 GPa at mid composition.
     """
-    return binary_phase(comp_solid_a, comp_solid_b, W_REGULAR)
+    return binary_phase(comp_solid_a, comp_solid_b, constant_excess(W_REGULAR))
 
 
 @pytest.fixture
@@ -400,4 +593,4 @@ def phase_symmetric(comp_a: endmember) -> binary_phase:
     check on the composition bookkeeping in G, dG and the partial molar
     quantities.
     """
-    return binary_phase(comp_a, comp_a, W_REGULAR)
+    return binary_phase(comp_a, comp_a, constant_excess(W_REGULAR))

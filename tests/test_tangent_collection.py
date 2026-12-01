@@ -26,17 +26,19 @@ itself perfectly.
 
 from __future__ import annotations
 
+import copy
+
 import numpy as np
 import pytest
 from scipy.constants import R
 
-from config import _X_TOL
+from config import TOLERANCE, _X_TOL
 from model.solvers.common_tangent import common_tangent
-from model.solvers.solver import _get_guess, _self_tangent
+from model.solvers.slope_tangent import slope_tangents
 from model.solvers.univariant import _admissible_tangents, _is_valid_tangent
 from model.thermo.component import endmember
 from model.thermo.phase import binary_phase
-from tests.conftest import W_REGULAR
+from tests.conftest import W_REGULAR, constant_excess
 
 P_TEST = 1.0e5
 T_GAP = 400.0                       # below Tc = W_REGULAR / 2R ~ 722 K
@@ -73,43 +75,68 @@ def test_tangents_over_different_phases_are_different(self_tangent, comp_a):
     while describing different equilibria, and treating them as one would hide a
     genuine coincidence of two tangents from the error field.
     """
-    other_phase = binary_phase(comp_a, comp_a, 0.5 * W_REGULAR)
-    imposter = common_tangent(other_phase, other_phase, self_tangent.x1,
-                              self_tangent.x2, 0.5, P_TEST, T_GAP)
+    other_phase = binary_phase(comp_a, comp_a, constant_excess(0.5 * W_REGULAR))
+    imposter = copy.copy(self_tangent)
+    imposter.ph1 = imposter.ph2 = other_phase
     assert not self_tangent.same_as(imposter)
     assert not imposter.same_as(self_tangent)
 
 
 def test_tangent_identity_survives_solver_noise(self_tangent, phase_symmetric):
     """
-    Compositions come out of fsolve, so two solves of the same tangent agree to
-    solver precision rather than exactly. Identity must survive that, and must
-    still separate tangents that are genuinely apart.
+    Compositions come out of root searches, so two solves of the same tangent
+    agree to solver precision rather than exactly. Identity must survive that.
     """
     resolved = common_tangent(phase_symmetric, phase_symmetric,
-                              self_tangent.x1, self_tangent.x2, 0.5,
+                              self_tangent.x1 + 1.0e-12, self_tangent.x2 - 1.0e-12,
                               P_TEST, T_GAP)
+    assert resolved.valid
     assert resolved.same_as(self_tangent)
 
-    apart = common_tangent(phase_symmetric, phase_symmetric,
-                           self_tangent.x1, self_tangent.x2, 0.5, P_TEST, T_GAP)
-    apart.x1 = self_tangent.x1 + 1000.0 * _X_TOL
+
+def test_a_foot_moved_along_its_own_line_is_the_same_tangent(self_tangent,
+                                                             phase_symmetric):
+    """
+    A tangency foot can be far less well determined than its line. Nudging a
+    foot along the canyon it touches moves the line only to second order, and
+    two tangents on one line with each foot in the same canyon are one tangent:
+    a line touches a convex canyon at a single point.
+    """
+    nudged = copy.copy(self_tangent)
+    nudged.x1 = self_tangent.x1 + 1000.0 * _X_TOL
+    assert abs(nudged.value_at(0.0) - self_tangent.value_at(0.0)) <= TOLERANCE
+    assert nudged.same_as(self_tangent)
+    assert self_tangent.same_as(nudged)
+
+
+def test_a_foot_moved_off_the_line_is_a_different_tangent(self_tangent,
+                                                          phase_symmetric):
+    """
+    Identity is still decided on geometry, not on composition slack alone: a
+    foot moved far enough to change the line by more than TOLERANCE makes a
+    different tangent even though both feet stay in their canyons.
+    """
+    apart = copy.copy(self_tangent)
+    apart.x1 = self_tangent.x1 + 1.0e-2
+    assert abs(apart.value_at(0.0) - self_tangent.value_at(0.0)) > TOLERANCE
     assert not apart.same_as(self_tangent)
     assert not self_tangent.same_as(apart)
 
 
-def test_identity_is_decided_on_composition_not_energy(self_tangent,
-                                                       phase_symmetric):
+def test_duplicate_line_compound_tangents_are_merged():
     """
-    The comparison is made on the composition scale, not ``TOLERANCE``, which is
-    an energy. A separation of 1e-4 in mole fraction is a real two-phase field
-    and must not be swallowed, though it is far below TOLERANCE's 1e-3.
+    Regression: two seeds converging on example 8's Liquid-C tie line left the
+    Liquid feet 1.5e-8 apart -- just over the composition tolerance -- with the
+    lines identical to 1e-10 J/mol. Kept as two tangents, they agreed perfectly
+    with each other, and the univariant field traced a phantom three-phase curve
+    wherever it happened: a scribble across 3200-3400 K and 17-20 kbar.
     """
-    nearby = common_tangent(phase_symmetric, phase_symmetric,
-                            self_tangent.x1, self_tangent.x2, 0.5,
-                            P_TEST, T_GAP)
-    nearby.x1 = self_tangent.x1 + 1.0e-4
-    assert not nearby.same_as(self_tangent)
+    from model.examples import example
+
+    phases = {ph.name: ph for ph in example(8)}
+    P, T = 2.0e9, 3265.6822985509652
+    tangents = slope_tangents(phases["C"], phases["Liquid"], P, T)
+    assert len(tangents) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -134,19 +161,23 @@ def test_no_gap_yields_no_self_tangent_and_no_exception(phase_symmetric,
 def test_a_gap_that_cannot_be_bridged_is_empty_not_an_exception(
         phase_symmetric, monkeypatch):
     """
-    ``_self_tangent`` reports a gap whose tangent will not solve by raising, and
-    a direct caller wants to hear that. Routed through ``_admissible_tangents``
-    it has to become an empty list instead, for the same reason as above.
+    A direct caller of the system scan hears about a gap whose tangent cannot be
+    found by an exception. Routed through ``_admissible_tangents`` it has to
+    become an empty list instead, for the same reason as above -- and so does a
+    canyon the slope solver cannot invert.
 
-    The failure is forced the same way ``test_solver`` forces it, by making the
-    solve return compositions that cannot be a tangent.
+    Both failures are forced inside the slope solver's canyon-pair search.
     """
-    monkeypatch.setattr(common_tangent, "solve_equilibrium", lambda self: None)
-    monkeypatch.setattr(binary_phase, "minima_mixed",
-                        lambda self, P, T: np.array([0.5, 0.5]))
+    import model.solvers.slope_tangent as slope_module
 
-    with pytest.raises(ValueError, match="No common tangent was found"):
-        _self_tangent(phase_symmetric, P_TEST, T_GAP)
+    monkeypatch.setattr(slope_module, "_tangents", lambda A, B, P, T: [])
+    assert list(_admissible_tangents(phase_symmetric, phase_symmetric,
+                                     P_TEST, T_GAP)) == []
+
+    def uninvertible(A, B, P, T):
+        raise ArithmeticError("dG does not increase across canyon")
+
+    monkeypatch.setattr(slope_module, "_tangents", uninvertible)
     assert list(_admissible_tangents(phase_symmetric, phase_symmetric,
                                      P_TEST, T_GAP)) == []
 
@@ -158,7 +189,7 @@ def test_every_collected_tangent_is_usable(phase_regular, phase_symmetric,
     the collection makes every comparison against it infinite or NaN, so the
     coincidence field would go blind wherever a solve failed to converge.
     """
-    third = binary_phase(_shifted(comp_a, 2000.0), comp_b, 500.0)
+    third = binary_phase(_shifted(comp_a, 2000.0), comp_b, constant_excess(500.0))
     phases = (phase_regular, phase_symmetric, third)
     for T in (350.0, T_GAP, 600.0, T_NO_GAP):
         for i, ph_i in enumerate(phases):
@@ -204,25 +235,21 @@ _REJECT_T = 431.23
 @pytest.fixture
 def superseded_pair(comp_a, comp_b):
     """Two phases whose raw tangent is beaten by the first phase's own gap."""
-    gapped = binary_phase(comp_a, comp_b, _REJECT_W_GAPPED)
+    gapped = binary_phase(comp_a, comp_b, constant_excess(_REJECT_W_GAPPED))
     flat = binary_phase(_shifted(comp_a, _REJECT_DH_1),
-                        _shifted(comp_b, _REJECT_DH_2), _REJECT_W_FLAT)
+                        _shifted(comp_b, _REJECT_DH_2), constant_excess(_REJECT_W_FLAT))
     return gapped, flat
 
 
 def _raw_tangents(ph1, ph2, P, T):
-    """Every solved tangent of a pair, before the validity filter."""
-    solved = []
-    for checkpoint in ph1.intersection_with(ph2, P, T):
-        if not (0.0 < checkpoint < 1.0):
-            continue
-        tangent = common_tangent(ph1, ph2,
-                                 _get_guess(ph1, ph2, checkpoint, P, T),
-                                 _get_guess(ph2, ph1, checkpoint, P, T),
-                                 checkpoint, P, T)
-        if tangent.valid:
-            solved.append(tangent)
-    return solved
+    """Every solved tangent of a pair, before the admissibility filter.
+
+    Delegates to the scan itself rather than re-implementing its seeding: an
+    open-coded copy of the old single-seed loop kept passing after the scan
+    moved to several seeds per crossing, while no longer describing what the
+    scan produces.
+    """
+    return list(slope_tangents(ph1, ph2, P, T))
 
 
 def test_a_superseded_tangent_is_rejected(superseded_pair):
@@ -267,7 +294,7 @@ def test_an_ordinary_two_phase_tangent_survives(phase_regular, comp_a, comp_b):
     case and has to come through.
     """
     other = binary_phase(_shifted(comp_a, 4000.0), _shifted(comp_b, -3000.0),
-                         2000.0)
+                         constant_excess(2000.0))
     collected = _admissible_tangents(phase_regular, other, P_TEST, T_GAP)
     assert len(collected) >= 1
     for tangent in collected:
@@ -285,3 +312,21 @@ def test_the_filter_does_not_decide_global_stability(superseded_pair):
     for tangent in _admissible_tangents(gapped, flat, P_TEST, _REJECT_T):
         assert tangent.valid
         assert tangent.stable is False
+
+
+def test_a_faithful_pin_and_the_tangent_it_stands_for_are_merged():
+    """
+    Regression: at 18756 bar and 4000 K example 10's Periclase-Forsterite
+    tangent is found both ordinarily (Periclase foot 1.5e-8) and, from a seed
+    whose solve failed, pinned at the X = 0 ceiling. The two lines agree across
+    their feet but differ by just over TOLERANCE at X = 1, and kept as two
+    tangents they traced a false three-phase curve along the top of the window.
+    """
+    from model.examples import example
+
+    phases = {ph.name: ph for ph in example(10)}
+    P, T = 1875623058.9874904, 4000.0
+    tangents = slope_tangents(phases["Periclase"], phases["Forsterite"], P, T)
+    left_to_right = [t for t in tangents if t.ph1.name == "Periclase"]
+    assert len(left_to_right) == 1
+

@@ -4,7 +4,7 @@ import sys
 from typing import Any
 
 import numpy as np
-from numpy.typing import ArrayLike
+from numpy.typing import ArrayLike, NDArray
 from scipy.constants import R
 from scipy.optimize import brentq
 
@@ -74,19 +74,22 @@ class BirchMurnaghan3rd(eos):
         a = 0.75 * (self.K0p - 4.0)
         return 1.5 * self.K0 * (x**(7.0 / 3.0) - x**(5.0 / 3.0)) * (1.0 + a * (x**(2.0 / 3.0) - 1.0))
 
-    def V(self, P: num, T: num) -> ArrayLike:
-        """Compute molar volume from pressure.
+    def volume_roots(self, P: num, T: num) -> NDArray[num]:
+        """Find the molar volume at (P, T).
 
-        Inverts P(V) using bracketed root search. When K₀' ≠ 4, the inverse has
-        no closed form. Uses geometric bracket expansion from [10⁻³V₀, V₀] until
-        the function changes sign, then applies Brent's method.
+        Inverts P(V) using bracketed root search, rather than falling back
+        on the base class's generic scan. When K₀' ≠ 4, the inverse has no
+        closed form. Uses geometric bracket expansion from [10⁻³V₀, V₀]
+        until the function changes sign, then applies Brent's method.
 
         :param P: Pressure in Pa.
         :type P: num
         :param T: Temperature in K (unused).
         :type T: num
-        :return: Molar volume in m³/mol.
-        :rtype: ArrayLike
+        :return: The single molar volume root, in m³/mol -- this EOS is
+                 isothermal and P(V) is monotone, so it has no liquid-vapour
+                 loop to select a branch from.
+        :rtype: NDArray[num]
         :raises ValueError: If no bracketing interval can be found.
         """
         def f(V: float) -> float:
@@ -104,7 +107,8 @@ class BirchMurnaghan3rd(eos):
             raise ValueError(
                 f"Could not bracket a volume root for P={P}, T={T}")
 
-        return brentq(f, lo, hi, xtol=1.0e-16, rtol=1.0e-13, maxiter=200)
+        root = brentq(f, lo, hi, xtol=1.0e-16, rtol=1.0e-13, maxiter=200)
+        return np.array([root])
 
     def Z(self, T: num, V: num) -> ArrayLike:
         """Compute compressibility factor Z = PV/(RT).
@@ -169,6 +173,28 @@ class BirchMurnaghan3rd(eos):
         V0 = self.V(P0, T)
         Vf = self.V(Pf, T)
         return (Pf * Vf - P0 * V0) - self.PdVint(T, V0, Vf)
+
+    def dVdPint_dT(self, T: num, P0: num, Pf: num) -> num:
+        """Compute the temperature derivative of :meth:`VdPint`, which is zero.
+
+        The model is isothermal (see class docstring): V does not depend on T,
+        so neither does its pressure integral. Overriding the numerical default
+        makes that exact and skips the dozen or more volume solves the default
+        would spend confirming it.
+
+        :param T: Temperature in K.
+        :type T: num
+        :param P0: Lower pressure limit of the integral in Pa.
+        :type P0: num
+        :param Pf: Upper pressure limit of the integral in Pa.
+        :type Pf: num
+        :return: 0.0 J/(mol·K).
+        :rtype: num
+        :raises ValueError: If T is not positive.
+        """
+        if T <= 0:
+            raise ValueError(f"Temperature must be positive; got T={T}")
+        return 0.0
 
 
 if __name__ == "__main__":

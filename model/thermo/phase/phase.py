@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Literal, Optional
 
 import numpy as np
 from scipy.constants import R
@@ -11,6 +11,12 @@ from config import _EPS_CLAMP as _EPS
 from model.thermo.component import endmember as component
 
 type num = np.number[Any]
+type branch = Literal["vapour", "liquid", "unstable", "stable"]
+"""Which volume root a phase's constituent equations of state should report
+when more than one exists; see :data:`model.thermo.eos.eos.branch`. Threaded
+through :meth:`phase.V`, :meth:`phase.P_at_V` and :meth:`phase.F` so a caller
+below a phase's critical temperature can choose the liquid, vapour, unstable
+or globally stable branch consistently across all three."""
 
 # Search bounds and growth factor for the geometric bracket expansions that
 # invert V(X, P, T) for P and S(X, P, T) for T; see :func:`_bracket`. They are
@@ -161,6 +167,69 @@ def _approach_tensile_wall(f: Callable[[float], float],
         except (ArithmeticError, ValueError):
             hi = trial
     return None
+
+
+def _find_evaluable_seed(f: Callable[[float], float], seed: float,
+                         lo_limit: float, hi_limit: float,
+                         growth: float = _BRACKET_GROWTH,
+                         max_steps: int = 64) -> float:
+    """Find a point near ``seed`` where ``f`` evaluates without raising.
+
+    :func:`_bracket`'s own widening tolerates a step landing outside ``f``'s
+    domain, but only once the search is already under way -- its very first
+    evaluation, at the seed itself, is unguarded. That is fine for the
+    "vapour" branch, where the ideal-gas estimate ``RT/V`` that seeds
+    :meth:`phase.P_at_V` is always at least the right order of magnitude. It
+    is not fine for "liquid" or "unstable": a liquid is far denser than the
+    ideal gas law predicts, so ``RT/V`` at a liquid volume can overshoot the
+    pressure at which a liquid branch actually exists by a full order of
+    magnitude or more, and the seed evaluation fails before :func:`_bracket`
+    gets to widen at all.
+
+    Widens outward from ``seed`` geometrically in both directions at once,
+    since which way the requested branch actually lies is not known in
+    advance, and returns the first point that evaluates.
+
+    :param f: Function to probe; only whether it raises is used here.
+    :type f: Callable[[float], float]
+    :param seed: Point to search outward from.
+    :type seed: float
+    :param lo_limit: Smallest value the search may try.
+    :type lo_limit: float
+    :param hi_limit: Largest value the search may try.
+    :type hi_limit: float
+    :param growth: Factor by which the offset from ``seed`` widens each step.
+    :type growth: float
+    :param max_steps: Maximum widening steps.
+    :type max_steps: int
+    :return: A point in ``[lo_limit, hi_limit]`` where ``f`` evaluates
+             without raising.
+    :rtype: float
+    :raises ValueError: If no such point turns up within the limits.
+    """
+    try:
+        f(seed)
+        return seed
+    except (ArithmeticError, ValueError):
+        pass
+
+    lo = hi = seed
+    for _ in range(max_steps):
+        lo, hi = lo / growth, hi * growth
+        for candidate in (lo, hi):
+            if not (lo_limit <= candidate <= hi_limit):
+                continue
+            try:
+                f(candidate)
+                return candidate
+            except (ArithmeticError, ValueError):
+                continue
+        if lo <= lo_limit and hi >= hi_limit:
+            break
+
+    raise ValueError(
+        f"No point in [{lo_limit}, {hi_limit}] evaluates near seed {seed}; "
+        "the search cannot even begin.")
 
 
 def _bracket_pressure(f: Callable[[float], float],
@@ -354,7 +423,7 @@ class phase(ABC):
         ...
 
     @abstractmethod
-    def V(self, X: num, P: num, T: num) -> num:
+    def V(self, X: num, P: num, T: num, branch: branch = "vapour") -> num:
         """Compute molar volume of the phase at composition.
 
         :param X: Mole fraction of component 1 in [0, 1].
@@ -363,6 +432,10 @@ class phase(ABC):
         :type P: num
         :param T: Temperature in K.
         :type T: num
+        :param branch: Which volume root each constituent equation of state
+            should report; see :data:`branch`. Defaults to "vapour", which
+            preserves the volume every phase has always reported.
+        :type branch: branch
         :return: Molar volume in m³/mol.
         :rtype: num
         :raises ValueError: If X < 0 or X > 1.
@@ -459,6 +532,190 @@ class phase(ABC):
         ...
 
     @abstractmethod
+    def dV_dX(self, X: num, P: num, T: num, branch: branch = "vapour") -> num:
+        """Compute the composition derivative of the molar volume.
+
+        Must be the X-derivative of the volume :meth:`V` reports on the same
+        branch, ``(∂V/∂X)_{P,T}``. With :meth:`V` it fixes the partial molar
+        volumes, and so the pressure derivatives of the chemical potentials
+        (:meth:`dmu_dP`).
+
+        :param X: Mole fraction of component 1 in [0, 1].
+        :type X: num
+        :param P: Pressure in Pa.
+        :type P: num
+        :param T: Temperature in K.
+        :type T: num
+        :param branch: Which volume root each constituent equation of state
+            should report; see :data:`branch`.
+        :type branch: branch
+        :return: Composition derivative of the molar volume in m³/mol.
+        :rtype: num
+        :raises ValueError: If X < 0 or X > 1.
+        """
+        ...
+
+    @abstractmethod
+    def dS_dX(self, X: num, P: num, T: num) -> num:
+        """Compute the composition derivative of the molar entropy.
+
+        Must be the X-derivative of the entropy :meth:`S` reports,
+        ``(∂S/∂X)_{P,T}``. With :meth:`S` it fixes the partial molar entropies,
+        and so the temperature derivatives of the chemical potentials
+        (:meth:`dmu_dT`). An ideal configurational entropy makes it diverge at
+        the ends of the composition axis, where the value is the signed limit.
+
+        :param X: Mole fraction of component 1 in [0, 1].
+        :type X: num
+        :param P: Pressure in Pa.
+        :type P: num
+        :param T: Temperature in K.
+        :type T: num
+        :return: Composition derivative of the molar entropy in J/(mol·K).
+        :rtype: num
+        :raises ValueError: If X < 0 or X > 1.
+        """
+        ...
+
+    # The six derivatives below exist for one consumer: the Jacobian of the
+    # critical-curve equations ``F = (G_XX, G_XXX) = 0`` that
+    # :class:`model.solvers.critical.critical_equations` follows by
+    # continuation. ``d3G`` and ``d4G`` are its composition column, and the
+    # composition derivatives of V and S its pressure and temperature columns,
+    # since ``∂G/∂P = V`` and ``∂G/∂T = -S``.
+
+    @abstractmethod
+    def d3G(self, X: num, P: num, T: num) -> num:
+        """Compute the third composition derivative of the Gibbs free energy.
+
+        Needed for the critical-curve continuation: it is the second critical
+        condition ``G_XXX = 0`` itself, and the composition derivative of the
+        first, ``G_XX = 0``. An ideal configurational entropy makes it diverge
+        at the ends of the composition axis, where the value is the signed
+        limit.
+
+        :param X: Mole fraction of component 1 in [0, 1].
+        :type X: num
+        :param P: Pressure in Pa.
+        :type P: num
+        :param T: Temperature in K.
+        :type T: num
+        :return: ``∂³G/∂X³`` in J/mol.
+        :rtype: num
+        :raises ValueError: If X < 0 or X > 1.
+        """
+        ...
+
+    @abstractmethod
+    def d4G(self, X: num, P: num, T: num) -> num:
+        """Compute the fourth composition derivative of the Gibbs free energy.
+
+        Needed for the critical-curve continuation: it is the composition
+        derivative of the second critical condition ``G_XXX = 0``. Its sign also
+        tells a critical point, where ``G_XX`` has a minimum touching zero
+        (positive), from a degenerate higher-order point (zero or negative).
+
+        :param X: Mole fraction of component 1 in [0, 1].
+        :type X: num
+        :param P: Pressure in Pa.
+        :type P: num
+        :param T: Temperature in K.
+        :type T: num
+        :return: ``∂⁴G/∂X⁴`` in J/mol.
+        :rtype: num
+        :raises ValueError: If X < 0 or X > 1.
+        """
+        ...
+
+    @abstractmethod
+    def d2V_dX2(self, X: num, P: num, T: num, branch: branch = "vapour") -> num:
+        """Compute the second composition derivative of the molar volume.
+
+        Needed for the critical-curve continuation: ``∂²V/∂X² = ∂(G_XX)/∂P``,
+        the pressure derivative of the first critical condition. Must
+        differentiate the volume :meth:`V` reports on the same branch.
+
+        :param X: Mole fraction of component 1 in [0, 1].
+        :type X: num
+        :param P: Pressure in Pa.
+        :type P: num
+        :param T: Temperature in K.
+        :type T: num
+        :param branch: Which volume root each constituent equation of state
+            should report; see :data:`branch`.
+        :type branch: branch
+        :return: ``∂²V/∂X²`` in m³/mol.
+        :rtype: num
+        :raises ValueError: If X < 0 or X > 1.
+        """
+        ...
+
+    @abstractmethod
+    def d3V_dX3(self, X: num, P: num, T: num, branch: branch = "vapour") -> num:
+        """Compute the third composition derivative of the molar volume.
+
+        Needed for the critical-curve continuation: ``∂³V/∂X³ = ∂(G_XXX)/∂P``,
+        the pressure derivative of the second critical condition. Must
+        differentiate the volume :meth:`V` reports on the same branch.
+
+        :param X: Mole fraction of component 1 in [0, 1].
+        :type X: num
+        :param P: Pressure in Pa.
+        :type P: num
+        :param T: Temperature in K.
+        :type T: num
+        :param branch: Which volume root each constituent equation of state
+            should report; see :data:`branch`.
+        :type branch: branch
+        :return: ``∂³V/∂X³`` in m³/mol.
+        :rtype: num
+        :raises ValueError: If X < 0 or X > 1.
+        """
+        ...
+
+    @abstractmethod
+    def d2S_dX2(self, X: num, P: num, T: num) -> num:
+        """Compute the second composition derivative of the molar entropy.
+
+        Needed for the critical-curve continuation: ``-∂²S/∂X² = ∂(G_XX)/∂T``,
+        the temperature derivative of the first critical condition. An ideal
+        configurational entropy makes it diverge at the ends of the composition
+        axis, where the value is the signed limit.
+
+        :param X: Mole fraction of component 1 in [0, 1].
+        :type X: num
+        :param P: Pressure in Pa.
+        :type P: num
+        :param T: Temperature in K.
+        :type T: num
+        :return: ``∂²S/∂X²`` in J/(mol·K).
+        :rtype: num
+        :raises ValueError: If X < 0 or X > 1.
+        """
+        ...
+
+    @abstractmethod
+    def d3S_dX3(self, X: num, P: num, T: num) -> num:
+        """Compute the third composition derivative of the molar entropy.
+
+        Needed for the critical-curve continuation: ``-∂³S/∂X³ = ∂(G_XXX)/∂T``,
+        the temperature derivative of the second critical condition. An ideal
+        configurational entropy makes it diverge at the ends of the composition
+        axis, where the value is the signed limit.
+
+        :param X: Mole fraction of component 1 in [0, 1].
+        :type X: num
+        :param P: Pressure in Pa.
+        :type P: num
+        :param T: Temperature in K.
+        :type T: num
+        :return: ``∂³S/∂X³`` in J/(mol·K).
+        :rtype: num
+        :raises ValueError: If X < 0 or X > 1.
+        """
+        ...
+
+    @abstractmethod
     def mu1(self, X: num, P: num, T: num) -> num:
         """Compute chemical potential of component 1 in the phase.
 
@@ -537,6 +794,79 @@ class phase(ABC):
         """
         ...
 
+    def canyons(self, P: num, T: num) -> list[tuple[float, float]]:
+        """List the composition intervals on which the Gibbs curve is smooth and convex.
+
+        A tangent foot can only rest inside a canyon, so every seed and
+        bracket rule of the equilibrium solvers is written against this list
+        rather than against the spinodals directly. Between two consecutive
+        canyons lies either a concave stretch (a miscibility gap's unstable
+        interval) or, for a phase whose Gibbs energy is the minimum over more
+        than one smooth branch, a concave corner of zero width.
+
+        The default describes a curve with at most one concave stretch: the
+        whole axis when :meth:`is_one_canyon`, otherwise the intervals below
+        :meth:`inflection_point_1` and above :meth:`inflection_point_2`. A
+        phase whose curve can have more structure than that overrides this.
+
+        :param P: Pressure in Pa.
+        :type P: num
+        :param T: Temperature in K.
+        :type T: num
+        :return: One ``(X_lo, X_hi)`` interval per canyon, ascending and
+            non-overlapping.
+        :rtype: list[tuple[float, float]]
+        """
+        if self.is_one_canyon(P, T):
+            return [(0.0, 1.0)]
+        return [(0.0, float(self.inflection_point_1(P, T))),
+                (float(self.inflection_point_2(P, T)), 1.0)]
+
+    def corners(self, P: num, T: num) -> list[float]:
+        """List the compositions where the Gibbs curve has a concave corner.
+
+        A corner is where two canyons of :meth:`canyons` touch with no
+        concave stretch between them: ``G`` is the minimum of two smooth
+        branches there, and its composition derivatives jump. The default
+        reads them off :meth:`canyons`; a phase that can find them more
+        cheaply than its whole canyon structure overrides this, since
+        :class:`~model.solvers.critical.critical` asks for them at every
+        state it evaluates.
+
+        :param P: Pressure in Pa.
+        :type P: num
+        :param T: Temperature in K.
+        :type T: num
+        :return: Ascending compositions of every corner; empty for a phase
+            whose Gibbs curve is smooth.
+        :rtype: list[float]
+        """
+        canyons = self.canyons(P, T)
+        return [hi for (_, hi), (lo, _) in zip(canyons[:-1], canyons[1:]) if hi == lo]
+
+    def branches(self) -> tuple[phase, ...]:
+        """List the smooth sheets whose lower envelope is this phase's Gibbs curve.
+
+        A phase that describes two states of matter at once -- a fluid whose
+        ``G`` is the lower of a liquid-like and a vapour-like volume root --
+        is a single phase to every equilibrium algorithm, but each of its pure
+        endmembers still has a first-order transition, where two of those
+        sheets cross at ``X = 0`` or ``X = 1``. Returning each sheet as a
+        :class:`phase` makes that crossing an ordinary endmember coincidence
+        between two of them (see
+        :func:`model.solvers.coincidence.trace_branch_coincidences`). A sheet
+        need not exist at every state; where it does not, its methods raise
+        ValueError.
+
+        The sheets are for measuring those crossings only. They are not phases
+        to put in a system, since the phase itself already accounts for them.
+        The default is a phase that is one smooth sheet.
+
+        :return: The sheets, ``(self,)`` for a phase that has only one.
+        :rtype: tuple[phase, ...]
+        """
+        return (self,)
+
     @abstractmethod
     def intersection_with(self, ph: phase, P: num, T: num) -> Optional[np.ndarray[num]]:
         """Find compositions where the Gibbs energies of two phases are equal.
@@ -591,9 +921,8 @@ class phase(ABC):
         As :meth:`minima`, but for :meth:`dG_mixed`: the endmembers are treated
         as degenerate in energy, so these are the compositions the miscibility
         gap would take on an untilted curve. The tilt does not move the tie
-        line, so this array is what seeds a self-tangent solve -- see
-        :func:`model.solvers.solver._self_tangent` -- and it keeps both entries
-        of a gap where :meth:`minima` may have lost one.
+        line, so these are where a gap's tie-line feet sit, and the array keeps
+        both entries of a gap where :meth:`minima` may have lost one.
 
         :param P: Pressure in Pa.
         :type P: num
@@ -713,7 +1042,7 @@ class phase(ABC):
     # Inversions onto the natural variables of the other potentials
     # -----------------------------------------------------------------
 
-    def P_at_V(self, X: num, V: num, T: num) -> num:
+    def P_at_V(self, X: num, V: num, T: num, branch: branch = "vapour") -> num:
         """Find the pressure at which the phase takes a given molar volume.
 
         The inverse of :meth:`V` in its pressure argument, and the step that
@@ -753,6 +1082,11 @@ class phase(ABC):
         :type V: num
         :param T: Temperature in K.
         :type T: num
+        :param branch: Which volume root each constituent equation of state
+            should report while searching; see :data:`branch`. Defaults to
+            "vapour", which preserves the pressure this method has always
+            reported.
+        :type branch: branch
         :return: Pressure in Pa at which the phase has molar volume ``V``,
                  negative if that state is under tension.
         :rtype: num
@@ -766,9 +1100,16 @@ class phase(ABC):
         lo_limit, hi_limit = _P_BOUNDS
 
         def residual(P: float) -> float:
-            return float(self.V(X, P, T)) - float(V)
+            return float(self.V(X, P, T, branch=branch)) - float(V)
 
         seed = float(np.clip(R * T / V, lo_limit, hi_limit))
+        try:
+            seed = _find_evaluable_seed(residual, seed, lo_limit, hi_limit)
+        except ValueError:
+            # No evaluable point near the ideal-gas seed at all. Left as the
+            # unadjusted seed: _bracket_pressure raises its own, more
+            # specific diagnosis when it tries the same evaluation itself.
+            pass
         try:
             lo, hi = _bracket_pressure(residual, seed, lo_limit, hi_limit)
         except ValueError as e:
@@ -867,10 +1208,73 @@ class phase(ABC):
         return brentq(residual, lo, hi)
 
     # -----------------------------------------------------------------
+    # State derivatives of the chemical potentials
+    # -----------------------------------------------------------------
+
+    def dmu_dP(self, X: num, P: num, T: num) -> tuple[num, num]:
+        """Compute the pressure derivatives of both chemical potentials.
+
+        ``(∂μᵢ/∂P)_{T,X}`` is the partial molar volume of component i. For a
+        binary phase in which X counts component 1, the Gibbs–Duhem relation
+        gives them from the molar volume and its composition derivative::
+
+            V̄₁ = V + (1 - X) ∂V/∂X
+            V̄₂ = V - X ∂V/∂X
+
+        the same construction that takes ``μ₁ = G + (1 - X) G'`` and
+        ``μ₂ = G - X G'`` from G, applied to ``V = ∂G/∂P``. Written in terms of
+        :meth:`V` and :meth:`dV_dX` alone, so it holds for every phase model
+        and cannot disagree with that model's own volume.
+
+        The volume is read on the default branch, the one :meth:`V` reports
+        unasked and the one the endmember chemical potentials integrate over.
+
+        :param X: Mole fraction of component 1 in [0, 1].
+        :type X: num
+        :param P: Pressure in Pa.
+        :type P: num
+        :param T: Temperature in K.
+        :type T: num
+        :return: ``(∂μ₁/∂P, ∂μ₂/∂P)`` in m³/mol.
+        :rtype: tuple[num, num]
+        :raises ValueError: If X < 0 or X > 1.
+        """
+        V = self.V(X, P, T)
+        dV = self.dV_dX(X, P, T)
+        return V + (1 - X) * dV, V - X * dV
+
+    def dmu_dT(self, X: num, P: num, T: num) -> tuple[num, num]:
+        """Compute the temperature derivatives of both chemical potentials.
+
+        ``(∂μᵢ/∂T)_{P,X}`` is minus the partial molar entropy of component i,
+        which the Gibbs–Duhem relation gives from the molar entropy and its
+        composition derivative::
+
+            S̄₁ = S + (1 - X) ∂S/∂X
+            S̄₂ = S - X ∂S/∂X
+
+        Written in terms of :meth:`S` and :meth:`dS_dX` alone, for the same
+        reason as :meth:`dmu_dP`.
+
+        :param X: Mole fraction of component 1 in [0, 1].
+        :type X: num
+        :param P: Pressure in Pa.
+        :type P: num
+        :param T: Temperature in K.
+        :type T: num
+        :return: ``(∂μ₁/∂T, ∂μ₂/∂T)`` in J/(mol·K).
+        :rtype: tuple[num, num]
+        :raises ValueError: If X < 0 or X > 1.
+        """
+        S = self.S(X, P, T)
+        dS = self.dS_dX(X, P, T)
+        return -(S + (1 - X) * dS), -(S - X * dS)
+
+    # -----------------------------------------------------------------
     # The other thermodynamic potentials, in their natural variables
     # -----------------------------------------------------------------
 
-    def F(self, T: num, V: num, X: num) -> num:
+    def F(self, T: num, V: num, X: num, branch: branch = "vapour") -> num:
         """Compute molar Helmholtz free energy in its natural variables.
 
         The Legendre transform of ``G`` that trades pressure for volume,
@@ -893,12 +1297,20 @@ class phase(ABC):
         :type V: num
         :param X: Mole fraction of component 1 in [0, 1].
         :type X: num
+        :param branch: Which volume root each constituent equation of state
+            should report while inverting for pressure; see :data:`branch`.
+            Defaults to "vapour", which preserves the value this method has
+            always reported. Below a phase's critical temperature the
+            default tracks the vapour branch only, so ``F`` is non-monotone
+            in ``V`` there -- use :func:`model.thermo.volumetric.helmholtz_volumetric`
+            instead where a convexity or Maxwell construction is needed.
+        :type branch: branch
         :return: Molar Helmholtz free energy in J/mol.
         :rtype: num
         :raises ValueError: If X is outside [0, 1], or if no pressure gives the
                             phase the requested volume at this temperature.
         """
-        P = self.P_at_V(X, V, T)
+        P = self.P_at_V(X, V, T, branch=branch)
         return self.G(X, P, T) - P * V
 
     def H(self, S: num, P: num, X: num) -> num:

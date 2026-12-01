@@ -32,18 +32,29 @@ from model.thermo.heat_capacity.haas_fisher import HaasFisher
 from model.thermo.heat_capacity.heat_capacity import Cp
 from model.thermo.phase.binary_phase import binary_phase
 from model.thermo.phase.phase import phase
+from model.thermo.phase.vdw_one_fluid_phase import vdw_one_fluid_phase
 
-EOS_METHODS = ("V", "P", "Z", "PdVint", "VdPint")
+# ``V`` is deliberately absent: it follows from ``P`` alone (through the
+# default ``volume_roots`` scan), so the base class implements it rather than
+# demanding it, and a new EOS inherits it for free. See EOS_CONCRETE_METHODS.
+EOS_METHODS = ("P", "Z", "PdVint", "VdPint")
 CP_METHODS = ("cp", "cp_int", "ent_int")
 # The concrete methods below are deliberately absent: each follows from the
 # abstract ones alone, so the base class implements it rather than demanding it,
 # and a new phase model inherits it for free.
-PHASE_METHODS = ("G", "V", "S", "Cp", "dG", "d2G", "dG_mixed", "mu1", "mu2",
-                 "inflection_point_1", "inflection_point_2", "is_one_canyon",
-                 "intersection_with", "minima", "minima_mixed",
+PHASE_METHODS = ("G", "V", "S", "Cp", "dG", "d2G", "dG_mixed", "dV_dX", "dS_dX",
+                 "d3G", "d4G", "d2V_dX2", "d3V_dX3", "d2S_dX2", "d3S_dX3",
+                 "mu1", "mu2", "inflection_point_1", "inflection_point_2",
+                 "is_one_canyon", "intersection_with", "minima", "minima_mixed",
                  "__eq__", "__repr__")
 PHASE_CONCRETE_METHODS = ("parabolic_approxn_at", "min_range", "_min_in",
-                          "P_at_V", "T_at_S", "T_at_S_V", "F", "H", "U")
+                          "P_at_V", "T_at_S", "T_at_S_V", "F", "H", "U",
+                          "dmu_dP", "dmu_dT")
+# ``V`` is written in terms of ``volume_roots`` alone (itself concrete, with a
+# bracket-and-scan default), so no EOS reimplements it directly -- unlike
+# ``volume_roots``, which every current EOS overrides with an analytical root
+# finder, ``V`` is always inherited.
+EOS_CONCRETE_METHODS = ("V",)
 
 EOS_FIXTURES = ("vdw_a", "bm3_a", "rk_a", "virial_a")
 
@@ -147,13 +158,12 @@ def test_every_heat_capacity_model_declares_the_interface(implementation):
     assert not implementation.__abstractmethods__
 
 
-@pytest.mark.parametrize("implementation", [binary_phase])
+@pytest.mark.parametrize("implementation", [binary_phase, vdw_one_fluid_phase])
 def test_every_phase_model_declares_the_interface(implementation):
     """Each phase model inherits ``phase`` explicitly and implements all of it.
 
-    The list is one entry long today. It is parametrised anyway because the
-    point of the base class is that the second entry -- a one-fluid model, say
-    -- joins by being added here and nowhere else.
+    The second entry is the one-fluid van der Waals model: the point of the
+    base class is exactly that it joins by being added here and nowhere else.
     """
     assert issubclass(implementation, phase)
     assert not implementation.__abstractmethods__
@@ -176,6 +186,23 @@ def test_the_derived_geometry_is_not_reimplemented(method):
     """
     assert method not in vars(binary_phase)
     assert getattr(binary_phase, method) is getattr(phase, method)
+
+
+@pytest.mark.parametrize("implementation",
+                         [VanDerWaals, BirchMurnaghan3rd, RedlichKwong, Virial])
+@pytest.mark.parametrize("method", EOS_CONCRETE_METHODS)
+def test_eos_derived_volume_is_not_reimplemented(implementation, method):
+    """
+    ``V`` is inherited, not overridden.
+
+    Every current EOS overrides ``volume_roots`` with an analytical root
+    finder, but ``V`` itself -- the branch selection built on top of it -- is
+    written once, in the base class, in terms of ``volume_roots`` alone. An
+    EOS that reimplemented ``V`` directly could disagree with its own
+    ``volume_roots`` about which volumes exist.
+    """
+    assert method not in vars(implementation)
+    assert getattr(implementation, method) is getattr(eos, method)
 
 
 @pytest.mark.parametrize("implementation",
@@ -205,7 +232,7 @@ def test_every_heat_capacity_model_keeps_the_interface_signature(implementation,
     assert actual == expected
 
 
-@pytest.mark.parametrize("implementation", [binary_phase])
+@pytest.mark.parametrize("implementation", [binary_phase, vdw_one_fluid_phase])
 @pytest.mark.parametrize("method", PHASE_METHODS)
 def test_every_phase_model_keeps_the_interface_signature(implementation, method):
     """

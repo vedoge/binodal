@@ -4,74 +4,13 @@ from typing import Any, Callable, Optional
 
 import numpy as np
 from scipy.constants import R
-from scipy.differentiate import derivative
 
 from config import TOLERANCE
 from model.thermo.component import endmember as component
-from model.thermo.phase.phase import phase
+from model.thermo.excess import excess_model
+from model.thermo.phase.phase import phase, branch
 
 type num = np.number[Any]
-
-# Convergence targets for the one term of the entropy that is not closed form,
-# the temperature derivative of the equation of state pressure integral. The
-# absolute target is what makes the estimate converge at all for an EOS whose
-# volume does not depend on temperature -- a Birch-Murnaghan solid, say -- where
-# the derivative is identically zero and a relative target is unsatisfiable.
-# 1e-8 J/(mol·K) is far below any entropy difference of physical interest and
-# comfortably above the ~1e-10 noise the underlying root-finding leaves behind.
-_dVdPint_dT_RTOL = 1.0e-10
-_dVdPint_dT_ATOL = 1.0e-8
-
-
-def _dVdPint_dT(comp: component, P: num, T: num) -> num:
-    """Compute the temperature derivative of the EOS pressure integral.
-
-    Returns ``(∂/∂T) ∫ V dP`` taken from the component reference pressure to
-    ``P``, equivalently ``∫ (∂V/∂T)_P dP`` over the same interval. This is the
-    only part of :meth:`binary_phase.S` that is not closed form, and it is
-    numerical because the ``eos`` interface exposes the integral but no
-    temperature derivative of it: a closed form exists for each individual
-    equation of state, but reaching it from here would mean branching on the
-    concrete EOS, which the abstraction the project is built on forbids.
-
-    The integral vanishes identically in ``T`` when ``P`` is the reference
-    pressure, so that case short circuits and the entropy there is exact.
-
-    :param comp: Endmember whose equation of state is integrated.
-    :type comp: component
-    :param P: Upper limit of the pressure integral in Pa.
-    :type P: num
-    :param T: Temperature in K at which the derivative is taken.
-    :type T: num
-    :return: Derivative in J/(mol·K).
-    :rtype: num
-    :raises ValueError: If T is not positive, or if the extrapolation fails to
-                        converge.
-    """
-    if T <= 0:
-        raise ValueError(f"Temperature must be positive; got T={T}")
-    if P == comp.P0:
-        return 0.0
-
-    eos = comp.equation_of_state
-
-    def VdPint(T_trial: np.ndarray) -> np.ndarray:
-        # The equations of state solve a cubic or run a bracketed search per
-        # call and are scalar-only, so the elementwise loop SciPy expects here
-        # has to be written out.
-        trials = np.asarray(T_trial, dtype=float)
-        values = [float(eos.VdPint(float(t), comp.P0, P)) for t in trials.ravel()]
-        return np.array(values).reshape(trials.shape)
-
-    result = derivative(VdPint, float(T), initial_step=1.0e-3 * float(T),
-                        tolerances={"rtol": _dVdPint_dT_RTOL,
-                                    "atol": _dVdPint_dT_ATOL})
-    if not result.success:
-        raise ValueError(
-            f"Temperature derivative of the pressure integral did not converge "
-            f"at P={P}, T={T} (status={result.status}).")
-    return float(result.df)
-
 
 def _S_pure(comp: component, P: num, T: num) -> num:
     """Compute the standard-state molar entropy of an endmember.
@@ -92,13 +31,11 @@ def _S_pure(comp: component, P: num, T: num) -> num:
     :rtype: num
     """
     return (comp.S0 + comp.Cp_model.ent_int(comp.T0, T)
-            - _dVdPint_dT(comp, P, T))
+            - comp.equation_of_state.dVdPint_dT(T, comp.P0, P))
 
 # TODO - implement the correct mixing rules depending on equations of state used
 
 # TODO - add restriction on inconsistent EoSes (VdW + Birch = chaos right now)
-
-# TODO - build an extensible excess energy model (so I can swap between one- and two- parameter Margules, etc)
 
 
 class binary_phase(phase):
@@ -110,31 +47,42 @@ class binary_phase(phase):
 
     :ivar component1: First endmember component.
     :ivar component2: Second endmember component.
-    :ivar mixing_parameter: Symmetric mixing parameter in J/mol.
+    :ivar excess: Symmetric excess-energy model supplying the interaction
+        parameter ``W(P)``; see :mod:`model.thermo.excess`.
+    :ivar name: The phase name to display, e.g. on a diagram legend.
     """
 
     component1: component
     component2: component
-    mixing_parameter: num
+    excess: excess_model
+    name: str
 
-    def __init__(self, component1: component, component2: component, mixing_parameter: num):
+    def __init__(self, component1: component, component2: component,
+                 excess: excess_model, name: str = ""):
         """Initialize a binary phase.
 
         :param component1: First endmember component.
         :type component1: component
         :param component2: Second endmember component.
         :type component2: component
-        :param mixing_parameter: Symmetric excess mixing parameter in J/mol.
-        :type mixing_parameter: num
+        :param excess: Symmetric excess-energy model supplying the
+            interaction parameter ``W(P)`` that multiplies ``X * (1 - X)``
+            in the Gibbs energy; see :mod:`model.thermo.excess`.
+        :type excess: excess_model
+        :param name: Display name for the phase, e.g. on a diagram legend
+            (default: "", unnamed). Purely descriptive: it plays no part in
+            :meth:`__eq__`, which compares phases by their thermodynamics.
+        :type name: str
         """
         self.component1 = component1
         self.component2 = component2
-        self.mixing_parameter = mixing_parameter
+        self.excess = excess
+        self.name = name
 
     def G(self, X: num, P: num, T: num) -> num:
         """Compute Gibbs free energy of the phase.
 
-        Calculates: G = X·μ₁° + (1-X)·μ₂° + RT[X·ln(X) + (1-X)·ln(1-X)] + W_mix·X·(1-X)
+        Calculates: G = X·μ₁° + (1-X)·μ₂° + RT[X·ln(X) + (1-X)·ln(1-X)] + W(P)·X·(1-X)
 
         :param X: Mole fraction of component 1 in [0, 1].
         :type X: num
@@ -152,12 +100,22 @@ class binary_phase(phase):
             return self.component2.mu(P, T)
         elif X == 1:
             return self.component1.mu(P, T)
-        return self.component1.mu(P, T) * X + self.component2.mu(P, T) * (1-X) + R*T*(X*np.log(X) + (1-X) * np.log(1-X)) + self.mixing_parameter * X * (1-X)
+        return self.component1.mu(P, T) * X + self.component2.mu(P, T) * (1-X) + R*T*(X*np.log(X) + (1-X) * np.log(1-X)) + self.excess.W(P) * X * (1-X)
 
-    def V(self, X: num, P: num, T: num) -> num:
+    def V(self, X: num, P: num, T: num, branch: branch = "vapour") -> num:
         """Compute molar volume of the phase at composition.
 
-        Uses ideal mixing (linear interpolation of endmember volumes).
+        Endmembers mix ideally (linear interpolation of their volumes, each
+        taken on the requested branch), plus the excess volume ``∂G/∂P`` of
+        the interaction term: ``dW/dP(P) * X * (1 - X)``. That term is exactly
+        the pressure derivative of the excess Gibbs energy in :meth:`G`, which
+        is what keeps ``V = ∂G/∂P`` -- the identity
+        :meth:`~model.thermo.phase.phase.phase.dmu_dP`,
+        :meth:`~model.thermo.phase.phase.phase.P_at_V` and the Legendre
+        transforms rest on -- true for any excess model, not only a
+        pressure-independent one. It vanishes identically when ``dW/dP = 0``,
+        which is every model this project used before
+        :mod:`model.thermo.excess` existed.
 
         :param X: Mole fraction of component 1 in [0, 1].
         :type X: num
@@ -165,15 +123,20 @@ class binary_phase(phase):
         :type P: num
         :param T: Temperature in K.
         :type T: num
+        :param branch: Which volume root each endmember's equation of state
+            should report; see :data:`model.thermo.phase.phase.branch`.
+            Defaults to "vapour", which preserves the volume this method has
+            always reported.
+        :type branch: branch
         :return: Molar volume in m³/mol.
         :rtype: num
         :raises ValueError: If X < 0 or X > 1.
         """
         if X > 1 or X < 0:
             raise ValueError(f"X out of range: got {X}")
-        V1 = self.component1.equation_of_state.V(P, T)
-        V2 = self.component2.equation_of_state.V(P, T)
-        return X*V1 + (1-X)*V2
+        V1 = self.component1.equation_of_state.V(P, T, branch=branch)
+        V2 = self.component2.equation_of_state.V(P, T, branch=branch)
+        return X*V1 + (1-X)*V2 + self.excess.dW_dP(P) * X * (1-X)
 
     def S(self, X: num, P: num, T: num) -> num:
         """Compute molar entropy of the phase.
@@ -183,15 +146,20 @@ class binary_phase(phase):
         Both terms that survive the differentiation are closed form: the
         endmember standard-state entropies come from the heat capacity model and
         the equation of state, and the mixing term is the ideal configurational
-        entropy. The only numerical step is inside ``S°`` -- see
-        :func:`_dVdPint_dT` -- and it drops out entirely at the reference
-        pressure.
+        entropy. The equation-of-state term inside ``S°`` comes from
+        :meth:`~model.thermo.eos.eos.eos.dVdPint_dT`, which is closed form for
+        equations of state that override it and numerical otherwise, and which
+        drops out entirely at the reference pressure.
 
-        Two model assumptions are visible in what is absent. The interaction
-        parameter carries no temperature dependence, so ``W·X(1-X)`` contributes
-        no excess entropy; and volume mixes ideally, so the pressure integrals
-        are those of the pure endmembers. Both would have to be revisited
-        together with :meth:`G` if either were relaxed.
+        One model assumption is visible in what is absent: the excess model
+        carries no temperature dependence (:mod:`model.thermo.excess` exposes
+        only ``W(P)`` and ``dW/dP(P)``), so ``W(P)·X(1-X)`` contributes no
+        excess entropy regardless of how ``W`` varies with pressure, and the
+        pressure integrals inside ``S°`` are those of the pure endmembers
+        exactly as before. That would have to be revisited together with
+        :meth:`G` -- and with :meth:`V`, whose own excess term already
+        reflects pressure dependence -- if an excess model ever gained a
+        temperature dependence too.
 
         :param X: Mole fraction of component 1 in [0, 1].
         :type X: num
@@ -211,6 +179,218 @@ class binary_phase(phase):
             return S_endmembers
         return S_endmembers - R * (X*np.log(X) + (1-X) * np.log(1-X))
 
+    def dV_dX(self, X: num, P: num, T: num, branch: branch = "vapour") -> num:
+        """Compute the composition derivative of the molar volume.
+
+        Differentiates :meth:`V` term by term: the ideal part gives the
+        difference of the endmember volumes on the requested branch, constant
+        in X, and the excess part gives ``dW/dP(P) * (1 - 2X)``. The latter
+        vanishes identically when ``dW/dP = 0``, recovering the old
+        composition-independent result.
+
+        :param X: Mole fraction of component 1 in [0, 1].
+        :type X: num
+        :param P: Pressure in Pa.
+        :type P: num
+        :param T: Temperature in K.
+        :type T: num
+        :param branch: Which volume root each endmember's equation of state
+            should report; see :data:`model.thermo.phase.phase.branch`.
+        :type branch: branch
+        :return: ``∂V/∂X`` in m³/mol.
+        :rtype: num
+        :raises ValueError: If X < 0 or X > 1.
+        """
+        if X > 1 or X < 0:
+            raise ValueError(f"X out of range: got {X}")
+        return (self.component1.equation_of_state.V(P, T, branch=branch)
+                - self.component2.equation_of_state.V(P, T, branch=branch)
+                + self.excess.dW_dP(P) * (1 - 2*X))
+
+    def dS_dX(self, X: num, P: num, T: num) -> num:
+        """Compute the composition derivative of the molar entropy.
+
+        Differentiates :meth:`S` term by term:
+        ``∂S/∂X = S₁° - S₂° - R ln(X / (1 - X))``. The interaction parameter
+        carries no temperature dependence, so the excess term contributes
+        nothing here either. The configurational term diverges at the ends of
+        the axis, where the signed limit is returned: ``+inf`` at X = 0 and
+        ``-inf`` at X = 1.
+
+        :param X: Mole fraction of component 1 in [0, 1].
+        :type X: num
+        :param P: Pressure in Pa.
+        :type P: num
+        :param T: Temperature in K.
+        :type T: num
+        :return: Composition derivative of the molar entropy in J/(mol·K).
+        :rtype: num
+        :raises ValueError: If X < 0 or X > 1.
+        """
+        if X > 1 or X < 0:
+            raise ValueError(f"X out of range: got {X}")
+        if X == 0:
+            return np.inf
+        if X == 1:
+            return -np.inf
+        return (_S_pure(self.component1, P, T) - _S_pure(self.component2, P, T)
+                - R * (np.log(X) - np.log(1 - X)))
+
+    def d3G(self, X: num, P: num, T: num) -> num:
+        """Compute the third composition derivative of the Gibbs free energy.
+
+        Calculates ∂³G/∂X³ = RT·[1/(1-X)² - 1/X²]. The endmember terms are
+        linear in X and the excess term quadratic, so only the configurational
+        term survives. Used by the critical-curve continuation (see
+        :meth:`model.thermo.phase.phase.phase.d3G`). Returns the signed limit at
+        the ends of the axis: ``-inf`` at X = 0 and ``+inf`` at X = 1.
+
+        :param X: Mole fraction of component 1 in [0, 1].
+        :type X: num
+        :param P: Pressure in Pa (unused; retained for signature consistency).
+        :type P: num
+        :param T: Temperature in K.
+        :type T: num
+        :return: ``∂³G/∂X³`` in J/mol.
+        :rtype: num
+        :raises ValueError: If X < 0 or X > 1.
+        """
+        if X > 1 or X < 0:
+            raise ValueError(f"X out of range: got {X}")
+        if X == 0:
+            return -np.inf
+        if X == 1:
+            return np.inf
+        return R * T * (1 / (1 - X)**2 - 1 / X**2)
+
+    def d4G(self, X: num, P: num, T: num) -> num:
+        """Compute the fourth composition derivative of the Gibbs free energy.
+
+        Calculates ∂⁴G/∂X⁴ = 2RT·[1/X³ + 1/(1-X)³], from the configurational
+        term alone, as for :meth:`d3G`. Used by the critical-curve continuation
+        (see :meth:`model.thermo.phase.phase.phase.d4G`). Returns ``+inf`` at the
+        ends of the axis.
+
+        :param X: Mole fraction of component 1 in [0, 1].
+        :type X: num
+        :param P: Pressure in Pa (unused; retained for signature consistency).
+        :type P: num
+        :param T: Temperature in K.
+        :type T: num
+        :return: ``∂⁴G/∂X⁴`` in J/mol.
+        :rtype: num
+        :raises ValueError: If X < 0 or X > 1.
+        """
+        if X > 1 or X < 0:
+            raise ValueError(f"X out of range: got {X}")
+        if X == 0 or X == 1:
+            return np.inf
+        return 2 * R * T * (1 / X**3 + 1 / (1 - X)**3)
+
+    def d2V_dX2(self, X: num, P: num, T: num, branch: branch = "vapour") -> num:
+        """Compute the second composition derivative of the molar volume.
+
+        The ideal part of :meth:`V` is linear in X and drops out; only the
+        excess term survives, giving ``-2 * dW/dP(P)``. This is also
+        ``∂(∂²G/∂X²)/∂P``, the pressure column of the critical-curve
+        continuation's Jacobian at the first critical condition (see
+        :meth:`model.thermo.phase.phase.phase.d2V_dX2`): it is what gives the
+        traced critical line real curvature in (P, T) when ``dW/dP != 0``,
+        where a pressure-independent excess model (``dW/dP = 0`` everywhere)
+        leaves it zero and the critical line flat, as documented in
+        :class:`model.solvers.critical.critical`.
+
+        :param X: Mole fraction of component 1 in [0, 1].
+        :type X: num
+        :param P: Pressure in Pa.
+        :type P: num
+        :param T: Temperature in K (unused; retained for signature consistency).
+        :type T: num
+        :param branch: Volume root (unused; retained for signature consistency).
+        :type branch: branch
+        :return: ``∂²V/∂X²`` in m³/mol.
+        :rtype: num
+        :raises ValueError: If X < 0 or X > 1.
+        """
+        if X > 1 or X < 0:
+            raise ValueError(f"X out of range: got {X}")
+        return -2 * self.excess.dW_dP(P)
+
+    def d3V_dX3(self, X: num, P: num, T: num, branch: branch = "vapour") -> num:
+        """Compute the third composition derivative of the molar volume.
+
+        Still zero: the ideal part of :meth:`V` is linear in X and the excess
+        part is quadratic, so both vanish under a third derivative regardless
+        of ``dW/dP``. Used by the critical-curve continuation (see
+        :meth:`model.thermo.phase.phase.phase.d3V_dX3`).
+
+        :param X: Mole fraction of component 1 in [0, 1].
+        :type X: num
+        :param P: Pressure in Pa (unused; retained for signature consistency).
+        :type P: num
+        :param T: Temperature in K (unused; retained for signature consistency).
+        :type T: num
+        :param branch: Volume root (unused; retained for signature consistency).
+        :type branch: branch
+        :return: ``0.0`` m³/mol.
+        :rtype: num
+        :raises ValueError: If X < 0 or X > 1.
+        """
+        if X > 1 or X < 0:
+            raise ValueError(f"X out of range: got {X}")
+        return 0.0
+
+    def d2S_dX2(self, X: num, P: num, T: num) -> num:
+        """Compute the second composition derivative of the molar entropy.
+
+        Calculates ∂²S/∂X² = -R/(X(1-X)), from the configurational term; the
+        endmember terms are linear in X and the interaction parameter carries no
+        temperature dependence. Used by the critical-curve continuation (see
+        :meth:`model.thermo.phase.phase.phase.d2S_dX2`). Returns ``-inf`` at the
+        ends of the axis.
+
+        :param X: Mole fraction of component 1 in [0, 1].
+        :type X: num
+        :param P: Pressure in Pa (unused; retained for signature consistency).
+        :type P: num
+        :param T: Temperature in K (unused; retained for signature consistency).
+        :type T: num
+        :return: ``∂²S/∂X²`` in J/(mol·K).
+        :rtype: num
+        :raises ValueError: If X < 0 or X > 1.
+        """
+        if X > 1 or X < 0:
+            raise ValueError(f"X out of range: got {X}")
+        if X == 0 or X == 1:
+            return -np.inf
+        return -R / (X * (1 - X))
+
+    def d3S_dX3(self, X: num, P: num, T: num) -> num:
+        """Compute the third composition derivative of the molar entropy.
+
+        Calculates ∂³S/∂X³ = R·[1/X² - 1/(1-X)²], as for :meth:`d2S_dX2`. Used by
+        the critical-curve continuation (see
+        :meth:`model.thermo.phase.phase.phase.d3S_dX3`). Returns the signed limit
+        at the ends of the axis: ``+inf`` at X = 0 and ``-inf`` at X = 1.
+
+        :param X: Mole fraction of component 1 in [0, 1].
+        :type X: num
+        :param P: Pressure in Pa (unused; retained for signature consistency).
+        :type P: num
+        :param T: Temperature in K (unused; retained for signature consistency).
+        :type T: num
+        :return: ``∂³S/∂X³`` in J/(mol·K).
+        :rtype: num
+        :raises ValueError: If X < 0 or X > 1.
+        """
+        if X > 1 or X < 0:
+            raise ValueError(f"X out of range: got {X}")
+        if X == 0:
+            return np.inf
+        if X == 1:
+            return -np.inf
+        return R * (1 / X**2 - 1 / (1 - X)**2)
+
     def Cp(self, X: num, T: num) -> num:
         """Compute heat capacity of the phase at composition.
 
@@ -229,7 +409,7 @@ class binary_phase(phase):
     def dG(self, X: num, P: num, T: num) -> num:
         """Compute first derivative of Gibbs free energy with respect to composition.
 
-        Calculates ∂G/∂X = μ₁° - μ₂° - RT·[ln(1-X) - ln(X)] + W_mix·(1 - 2X)
+        Calculates ∂G/∂X = μ₁° - μ₂° - RT·[ln(1-X) - ln(X)] + W(P)·(1 - 2X)
 
         :param X: Mole fraction of component 1 in [0, 1].
         :type X: num
@@ -243,12 +423,12 @@ class binary_phase(phase):
         """
         if X > 1 or X < 0:
             raise ValueError(f"X out of range: got {X}")
-        return self.component1.mu(P, T) - self.component2.mu(P, T) - R * T * (np.log(1-X) - np.log(X)) + self.mixing_parameter * (1 - 2 * X)
+        return self.component1.mu(P, T) - self.component2.mu(P, T) - R * T * (np.log(1-X) - np.log(X)) + self.excess.W(P) * (1 - 2 * X)
 
     def d2G(self, X: num, P: num, T: num) -> num:
         """Compute second derivative of Gibbs free energy with respect to composition.
 
-        Calculates ∂²G/∂X² = RT/(X(1-X)) - 2·W_mix
+        Calculates ∂²G/∂X² = RT/(X(1-X)) - 2·W(P)
 
         :param X: Mole fraction of component 1 in [0, 1].
         :type X: num
@@ -265,17 +445,18 @@ class binary_phase(phase):
         if X == 0 or X == 1:
             return np.inf
         else:
-            return R*T/(X * (1-X)) - 2*self.mixing_parameter
+            return R*T/(X * (1-X)) - 2*self.excess.W(P)
 
     def dG_mixed(self, X: num, P: num, T: num) -> num:
         """Compute composition derivative of mixing-only Gibbs energy.
 
-        Calculates ∂G_mix/∂X = RT·[ln(X) - ln(1-X)] + W_mix·(1 - 2X), ignoring
+        Calculates ∂G_mix/∂X = RT·[ln(X) - ln(1-X)] + W(P)·(1 - 2X), ignoring
         the pure component chemical potential difference.
 
         :param X: Mole fraction of component 1 in [0, 1].
         :type X: num
-        :param P: Pressure in Pa (unused; retained for signature consistency).
+        :param P: Pressure in Pa. Used: the excess term depends on it whenever
+            the phase's excess model does.
         :type P: num
         :param T: Temperature in K.
         :type T: num
@@ -285,10 +466,20 @@ class binary_phase(phase):
         """
         if X > 1 or X < 0:
             raise ValueError(f"X out of range: got {X}")
-        return R * T * (np.log(X) - np.log(1 - X)) + self.mixing_parameter * (1 - 2 * X)
+        return R * T * (np.log(X) - np.log(1 - X)) + self.excess.W(P) * (1 - 2 * X)
 
     def mu1(self, X: num, P: num, T: num) -> num:
         """Compute chemical potential of component 1 in the phase.
+
+        Calculates μ₁ = μ₁° + RT·ln(X) + W(P)·(1-X)²
+
+        Both endpoints are the limits of that expression rather than separate
+        conventions. At X = 1 the phase is pure component 1, the logarithm and
+        the excess term both vanish, and μ₁ is the standard-state potential. At
+        X = 0 component 1 is absent and the logarithm diverges: the first mole
+        added to the pure other endmember gains an unbounded amount of mixing
+        entropy, so the potential is -inf and not a finite number. A finite
+        value there would let a common tangent anchor itself on the endpoint.
 
         :param X: Mole fraction of component 1 in [0, 1].
         :type X: num
@@ -302,14 +493,21 @@ class binary_phase(phase):
         """
         if X > 1 or X < 0:
             raise ValueError(f"X out of range: got {X}")
-        if X == 1:
-            return -np.inf
         if X == 0:
+            return -np.inf
+        if X == 1:
             return self.component1.mu(P, T)
-        return self.component1.mu(P, T) + R*T*np.log(X) + self.mixing_parameter * (1-X) * (1-X)
+        return self.component1.mu(P, T) + R*T*np.log(X) + self.excess.W(P) * (1-X) * (1-X)
 
     def mu2(self, X: num, P: num, T: num) -> num:
         """Compute chemical potential of component 2 in the phase.
+
+        Calculates μ₂ = μ₂° + RT·ln(1-X) + W(P)·X²
+
+        The mirror image of :meth:`mu1`: the endpoints are the limits of that
+        expression, so μ₂ is the standard-state potential at X = 0, where the
+        phase is pure component 2, and -inf at X = 1, where component 2 is the
+        absent one.
 
         :param X: Mole fraction of component 1 in [0, 1].
         :type X: num
@@ -324,63 +522,68 @@ class binary_phase(phase):
         if X > 1 or X < 0:
             raise ValueError(f"X out of range: got {X}")
         if X == 1:
-            return self.component2.mu(P, T)
-        if X == 0:
             return -np.inf
-        return self.component2.mu(P, T) + R*T*np.log(1-X) + self.mixing_parameter * (X) * (X)
+        if X == 0:
+            return self.component2.mu(P, T)
+        return self.component2.mu(P, T) + R*T*np.log(1-X) + self.excess.W(P) * (X) * (X)
 
     def inflection_point_1(self, P: num, T: num) -> num:
         """Compute composition of lower spinodal point.
 
         Returns the lower composition where d²G/dX² = 0, if the miscibility gap
-        exists (W_mix ≥ 2RT). Otherwise returns None.
+        exists (W(P) ≥ 2RT). Otherwise returns None.
 
-        :param P: Pressure in Pa (unused).
+        :param P: Pressure in Pa. Used: the gap condition is evaluated against
+            ``W(P)``, which a pressure-dependent excess model varies with it.
         :type P: num
         :param T: Temperature in K.
         :type T: num
         :return: Spinodal composition or None if no miscibility gap.
         :rtype: num or None
         """
-        if self.mixing_parameter < 2.0*R*T:
+        W = self.excess.W(P)
+        if W < 2.0*R*T:
             return None
-        return 0.5 * (1.0 - np.sqrt(1 - 2*R*T/self.mixing_parameter))
+        return 0.5 * (1.0 - np.sqrt(1 - 2*R*T/W))
 
     def inflection_point_2(self, P: num, T: num) -> num:
         """Compute composition of upper spinodal point.
 
         Returns the upper composition where d²G/dX² = 0, if the miscibility gap
-        exists (W_mix ≥ 2RT). Otherwise returns None.
+        exists (W(P) ≥ 2RT). Otherwise returns None.
 
-        :param P: Pressure in Pa (unused).
+        :param P: Pressure in Pa. Used: the gap condition is evaluated against
+            ``W(P)``, which a pressure-dependent excess model varies with it.
         :type P: num
         :param T: Temperature in K.
         :type T: num
         :return: Spinodal composition or None if no miscibility gap.
         :rtype: num or None
         """
-        if self.mixing_parameter < 2.0*R*T:
+        W = self.excess.W(P)
+        if W < 2.0*R*T:
             return None
-        return 0.5 * (1.0 + np.sqrt(1 - 2*R*T/self.mixing_parameter))
+        return 0.5 * (1.0 + np.sqrt(1 - 2*R*T/W))
 
     def is_one_canyon(self, P: num, T: num) -> bool:
         """Check if phase has single (unmixed) Gibbs energy minimum.
 
-        Returns True if W_mix <= 2RT (no miscibility gap). The critical point
-        W_mix = 2RT counts as one canyon: the two minima have merged at X = 0.5,
+        Returns True if W(P) <= 2RT (no miscibility gap). The critical point
+        W(P) = 2RT counts as one canyon: the two minima have merged at X = 0.5,
         so there is a single (inflectional) minimum there and no tie line to draw.
         This is the complement of the condition under which
         ``inflection_point_1``/``inflection_point_2`` return spinodal
         compositions, up to that shared boundary.
 
-        :param P: Pressure in Pa (unused).
+        :param P: Pressure in Pa. Used: the gap condition is evaluated against
+            ``W(P)``, which a pressure-dependent excess model varies with it.
         :type P: num
         :param T: Temperature in K.
         :type T: num
         :return: True if single canyon exists.
         :rtype: bool
         """
-        return self.mixing_parameter <= 2*R*T
+        return self.excess.W(P) <= 2*R*T
 
     def intersection_with(self, ph: phase, P: num, T: num) -> Optional[np.ndarray[num]]:
         """Find compositions where Gibbs energies of two phases are equal.
@@ -429,7 +632,7 @@ class binary_phase(phase):
                 f"quadratic and needs another binary_phase, got {type(ph).__name__}.")
         A = self.component1.mu(P, T) - ph.component1.mu(P, T)
         B = self.component2.mu(P, T) - ph.component2.mu(P, T)
-        dW = self.mixing_parameter - ph.mixing_parameter
+        dW = self.excess.W(P) - ph.excess.W(P)
         roots = np.polynomial.Polynomial([B, A - B + dW, -dW]).roots()
         # The imaginary part is screened against TOLERANCE rather than the much
         # tighter _IMAG_TOL so that a pair of curves on the verge of tangency
@@ -529,27 +732,29 @@ class binary_phase(phase):
         return self._minima_of(self.dG_mixed, P, T)
 
     def __eq__(self, other: object) -> bool:
-        """Two phases are equal when their endmembers and interaction parameter agree.
+        """Two phases are equal when their endmembers and excess model agree.
 
-        The comparison of the mixing parameter is on its absolute difference, so
-        that equality is symmetric: ``tangent_list.between`` identifies phases
-        with ``==``, and an ordering-dependent answer there would attribute a
-        tangent to a phase it does not connect.
+        The excess model is compared by value (:meth:`excess_model.__eq__
+        <model.thermo.excess.excess_model.excess_model.__eq__>`), the same way
+        the old scalar ``mixing_parameter`` was compared on its absolute
+        difference, so that equality stays symmetric: ``tangent_list.between``
+        identifies phases with ``==``, and an ordering-dependent answer there
+        would attribute a tangent to a phase it does not connect.
 
         Args:
             other: the object to compare against.
 
         Returns:
-            True when both phases share endmembers and agree on the interaction
-            parameter to within TOLERANCE. ``NotImplemented`` for non-phases, so
-            Python falls back to identity comparison.
+            True when both phases share endmembers and an equal excess model.
+            ``NotImplemented`` for non-phases, so Python falls back to
+            identity comparison.
         """
         if not isinstance(other, binary_phase):
             return NotImplemented
         return bool(
-            abs(self.mixing_parameter - other.mixing_parameter) <= TOLERANCE
+            self.excess == other.excess
             and self.component1 == other.component1
             and self.component2 == other.component2)
 
     def __repr__(self):
-        return f"Phase component1 = {self.component1} component2 = {self.component2} param = {self.mixing_parameter}"
+        return f"Phase component1 = {self.component1} component2 = {self.component2} excess = {self.excess!r}"
