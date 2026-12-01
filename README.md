@@ -1,4 +1,4 @@
-# binodal
+# Binodal
 
 A thermodynamically consistent generator of equilibrium phase diagrams for binary systems.
 
